@@ -215,13 +215,17 @@ describe('Trae persisted identity', () => {
 describe('check-in device id derivation', () => {
   const base = { edition: 'cn' as const, machineId: 'telemetry-machine', deviceId: '999000111222333', platform: 'darwin' as const }
 
-  it('derives a stable 32-hex id that is unique per account and never the machine id', () => {
+  it('derives a stable 16-digit numeric id that is unique per account and never the machine id', () => {
     const a = checkinDeviceIdOf(base, 'a'.repeat(24))
     const b = checkinDeviceIdOf(base, 'b'.repeat(24))
     // Stable: the whole point is that a derived id must not change between runs,
     // otherwise the account would look like a new device every day.
     expect(checkinDeviceIdOf(base, 'a'.repeat(24))).toBe(a)
-    expect(a).toMatch(/^[0-9a-f]{32}$/)
+    // Issue #106: the upstream accepts the real client's numeric shape, while
+    // the old 32-hex derivation was rejected consistently. Keep the same shape
+    // as `iCubeAuthInfo://icube-dc:<digits>` rather than the CLI fallback hash.
+    expect(a).toMatch(/^\d{16}$/)
+    expect(BigInt(a)).toBeGreaterThanOrEqual(1_000_000_000_000_000n)
     expect(a).not.toBe(b)
     expect(a).not.toBe(base.deviceId)
   })
@@ -240,7 +244,7 @@ describe('check-in device id derivation', () => {
     const first = checkinDeviceIdOf(base, account)
     const one = checkinRetryDeviceIdOf(base, account, 1)
     const two = checkinRetryDeviceIdOf(base, account, 2)
-    expect(one).toMatch(/^[0-9a-f]{32}$/)
+    expect(one).toMatch(/^\d{16}$/)
     expect(one).not.toBe(first)
     expect(one).not.toBe(two)
     expect(checkinRetryDeviceIdOf(base, account, 1)).toBe(one)

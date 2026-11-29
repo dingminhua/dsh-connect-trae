@@ -357,6 +357,25 @@ export async function resolveTraeIdentity(
   }
 }
 
+/** The shape of a real desktop `iCubeAuthInfo://icube-dc:<digits>` id. */
+const CHECKIN_DEVICE_ID_MIN = 1_000_000_000_000_000n
+const CHECKIN_DEVICE_ID_RANGE = 9_000_000_000_000_000n
+
+/**
+ * Turn a deterministic seed into the upstream's 16-digit numeric device shape.
+ *
+ * Issue #106 isolated the shape as the failing variable: the old 32-hex ids
+ * *always* got `9074`, while fresh ids with the real client's numeric shape were
+ * accepted. Hashing is still the source of stability and separation; only the
+ * encoding changes. The first 64 bits are mapped into `[10^15, 10^16)`, so the
+ * result never has a leading zero and remains a string all the way to the header.
+ */
+function numericCheckinDeviceIdOf(seed: string): string {
+  const hash = createHash('sha256').update(seed).digest()
+  const value = BigInt(`0x${hash.subarray(0, 8).toString('hex')}`)
+  return String(CHECKIN_DEVICE_ID_MIN + (value % CHECKIN_DEVICE_ID_RANGE))
+}
+
 /**
  * Per-account check-in device id (opt-in, `pool.perAccountCheckinDevice`).
  *
@@ -369,12 +388,12 @@ export async function resolveTraeIdentity(
  *
  * Derived, never stored or random: an id that changed between runs would look
  * like a brand new device every day, and an id that ignored the machine id
- * would collide across machines. Same shape as the CLI fallback above
- * (`sha256(seed).slice(0, 32)`), and it is NOT the value used by the chat path —
- * only the two check-in routes are given this id.
+ * would collide across machines. The encoding matches the real desktop id's 16
+ * numeric digits (issue #106), NOT the CLI fallback's 32-hex shape, and it is
+ * not the value used by the chat path — only the two check-in routes get it.
  */
 export function checkinDeviceIdOf(base: Pick<TraeIdentity, 'deviceId'>, accountId: string): string {
-  return createHash('sha256').update(`trae-checkin\0${base.deviceId}\0${accountId}`).digest('hex').slice(0, 32)
+  return numericCheckinDeviceIdOf(`trae-checkin\0${base.deviceId}\0${accountId}`)
 }
 
 /**
@@ -397,6 +416,10 @@ export function checkinDeviceIdOf(base: Pick<TraeIdentity, 'deviceId'>, accountI
  * seen. It is NOT a timestamp — a restart re-reads the same count from state, so
  * the ids stay reproducible within a round.
  *
+ * Every retry uses the same 16-digit numeric encoding as `checkinDeviceIdOf`:
+ * issue #106 showed that rotating the salt while retaining the old 32-hex shape
+ * could never make this path work.
+ *
  * `attempt` must be >= 1. Attempt 0 is always `checkinDeviceIdOf`, so the first
  * request of a day carries the same stable id it carried before this existed.
  * `round` 0 is byte-identical to the round-less form, so a day that never meets
@@ -409,10 +432,9 @@ export function checkinRetryDeviceIdOf(
   round = 0,
 ): string {
   const suffix = round > 0 ? `\0round\0${String(Math.trunc(round))}` : ''
-  return createHash('sha256')
-    .update(`trae-checkin\0${base.deviceId}\0${accountId}\0retry\0${String(Math.trunc(attempt))}${suffix}`)
-    .digest('hex')
-    .slice(0, 32)
+  return numericCheckinDeviceIdOf(
+    `trae-checkin\0${base.deviceId}\0${accountId}\0retry\0${String(Math.trunc(attempt))}${suffix}`,
+  )
 }
 
 /** Headers derived from actual persisted identity, never a new random identity per request. */

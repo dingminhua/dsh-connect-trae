@@ -619,7 +619,7 @@ const regionStateConfig = z.object({
     // 0 = the historical one-word probe. A larger value pads the probe request so
     // a size-based refusal shows up in the test instead of in the user's real turn.
     probeInputTokens: z.number().default(0).description('账号池测试请求填充的 token 量（0 = 最小请求，不填充）'),
-    perAccountCheckinDevice: z.boolean().default(false).description('多账号共用本机设备号时，每台设备每天只能签到一个账号。打开后为每个账号派生独立的签到设备号（默认关闭，关闭时行为与原来完全一致）。'),
+    perAccountCheckinDevice: z.boolean().default(false).description('多账号共用本机设备号时，每台设备每天只能签到一个账号。打开后为每个账号派生与真实客户端同形的 16 位纯数字签到设备号（默认关闭，关闭时行为与原来完全一致）。'),
   }).default({}),
 })
 
@@ -1563,11 +1563,12 @@ export function apply(ctx: Context, config: Config): void {
    * sends, which is why a pool of several accounts spends one machine's single
    * daily slot and the rest come back `9095`.
    *
-   * With `pool.perAccountCheckinDevice` ON, each account gets a stable id derived
-   * from the machine id and the account id (`checkinDeviceIdOf`), so the accounts
-   * no longer collide on one slot. Default OFF means every request sends exactly
-   * the id it sent before this existed — the switch is the only thing that can
-   * change the header.
+   * With `pool.perAccountCheckinDevice` ON, each account gets a stable 16-digit
+   * numeric id derived from the machine id and the account id
+   * (`checkinDeviceIdOf`), matching the real desktop client's id shape, so the
+   * accounts no longer collide on one slot. Default OFF means every request sends
+   * exactly the id it sent before this existed — the switch is the only thing
+   * that can change the header.
    */
   const checkinDeviceIdFor = async (
     panel: TraePanel,

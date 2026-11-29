@@ -630,8 +630,9 @@ describe('checkinAllAccounts', () => {
     const round0 = [1, 2].map(attempt => checkinRetryDeviceIdOf(base, account, attempt, 0))
     const round1 = [1, 2].map(attempt => checkinRetryDeviceIdOf(base, account, attempt, 1))
     expect(new Set([...round0, ...round1]).size).toBe(4)
-    // Still per account and per machine, and still a 32-hex id.
-    expect(round1[0]).toMatch(/^[0-9a-f]{32}$/)
+    // Still per account and per machine, and still the upstream's 16-digit
+    // numeric device-id shape (issue #106).
+    expect(round1[0]).toMatch(/^\d{16}$/)
     expect(checkinRetryDeviceIdOf(base, 'b'.repeat(24), 1, 1)).not.toBe(round1[0])
     expect(checkinRetryDeviceIdOf({ deviceId: '999000111222334' }, account, 1, 1)).not.toBe(round1[0])
   })
