@@ -183,7 +183,7 @@ TraeWork / SOLO 侧那套文生图服务带出来了：在会话里让模型**�
 | `kimi-k2.8-preview` |
 | `qwen3.8-flash` |
 
-它们**会出现在模型列表里**（Trae 的目录列出了它们），但插件侧暂时没有可调用它们的通道。选中后发送消息会得到一条**明确的错误**，例如：
+它们**会出现在模型列表里**（Trae 的目录列出了它们），但插件侧暂时没有可调用它们的通道。卡片上这些行会标出 **「当前通道不支持」**，选中后发送消息会得到一条**明确的错误**，例如：
 
 ```
 Trae does not serve this model under the SOLO function the request used
@@ -191,6 +191,8 @@ Trae does not serve this model under the SOLO function the request used
 ```
 
 即「上游不提供该模型」被如实说明，而不是静默失败或像网络故障。**官方把它们开放到 SOLO 通道后，插件会自动可用**（判据就是能不能拿到调用 id），无需升级插件。
+
+> **这个标记是实测出来的，不是猜的**（issue #108/#109，2026-12-01）：对 `qwen3.8-flash` 逐个通道试过，`solo_agent_remote` / `chat_v3` / `solo_work_lite` 全部 `4001`；而它在五个聊天通道的 `get_detail_param` 名册里**一个都不存在**。给请求加 `use_v2_process` / `is_new_pe` / `native_function_call`（顶层或 `extra_info`）共 8 种组合，**全部仍是 4001** —— 失败发生在 `config_name` 校验这一步，早于任何协议版本判断。同账号同时段的阳性对照 `qwen3.8-max` / `qwen-3.7-plus` / `qwen-3.5` 均可正常调用。取证全文见 [`docs/ISSUE108_109_DIAGNOSIS.md`](docs/ISSUE108_109_DIAGNOSIS.md)。
 
 > **同一条报错的另一种成因（3.5.1 已修，issue #38）**：`DeepSeek-V4` 四行曾报**同样的 4001**，但成因相反 ——
 > 它们在上游名单里**本来可以调用**，只是 CN 区的 wire 把同一族列了三行且共享展示名，旧代码让**最后**一行

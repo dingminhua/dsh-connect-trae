@@ -2452,6 +2452,15 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
                                       number there would be read as a price. */}
                                   {activeRegion === 'enterprise' || model.creditMultiplier === undefined ? null
                                     : <span className="dsm-trae-model-name-rate">· x{model.creditMultiplier.toFixed(2)}</span>}
+                                  {/* Issue #108/#109: the directory publishes it
+                                      but no chat channel accepts it. Saying so
+                                      on the row is the difference between "this
+                                      model is refused" and "this plugin is
+                                      broken" — measured: qwen3.8-flash answers
+                                      4001 under every chat function. */}
+                                  {model.unreachable === true
+                                    ? <span className="dsm-trae-model-unreachable" title={t('row.modelUnreachableHint')}>{t('row.modelUnreachable')}</span>
+                                    : null}
                                   {probeBadge(probeByRegion[activeRegion][model.id], t)}
                                 </span>
                                 {/* Outside the name span on purpose: the

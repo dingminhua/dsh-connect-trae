@@ -721,6 +721,15 @@ export interface TraeWebModel {
   wireFunction?: string
   wireConfigName?: string
   /**
+   * The row is published by the Remote directory but by NO chat function's wire
+   * roster, so upstream has no `config_name` to accept and every call answers
+   * `4001` (issue #108/#109, measured 2026-12-01: `qwen3.8-flash`).
+   *
+   * Carried to the card so the row can SAY that instead of looking like a
+   * working model that happens to fail. Absent means the wire named it.
+   */
+  unreachable?: boolean
+  /**
    * Trae's own image-capability flag, as the runtime catalog carries it. The
    * card renders these rows with their image checkbox already ticked so the
    * control matches what DSH is actually told (issue #16); absent means the

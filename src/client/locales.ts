@@ -210,6 +210,12 @@ export const en = {
   'row.modelsChannelChatV3': 'Chat · v3',
   'row.modelsChannelCoder': 'Code · solo_coder',
   'row.modelsChannelDefault': 'No mode announced (calls solo_work_lite)',
+  // A row the Remote directory publishes but no chat function's wire roster
+  // names: upstream has no `config_name` to accept, so every call answers 4001
+  // (issue #108/#109). The row stays visible — a roster's silence is not proof
+  // of absence — but it must not read as callable.
+  'row.modelUnreachable': 'Not available on this channel',
+  'row.modelUnreachableHint': 'Trae publishes this model in its directory but no chat channel accepts it, so calls answer 4001. It is kept visible rather than hidden; enabling it will not make it work.',
   // The only card action that SPENDS quota: one minimal chat call per enabled
   // model. The label says what it tests and the hint says what it costs, so the
   // button is never a surprise charge.
@@ -708,6 +714,11 @@ export const zh: Record<TraeSettingsKey, string> = {
   'row.modelsChannelChatV3': '对话 · v3',
   'row.modelsChannelCoder': '代码 · solo_coder',
   'row.modelsChannelDefault': '未标注模式，使用 solo_work_lite',
+  // 目录里有、但没有任何聊天通道名册收录它：上游没有可接受的 `config_name`，
+  // 调用一律 4001（issue #108/#109）。行保留可见（名册沉默不等于不存在），
+  // 但不能读作「可用」。
+  'row.modelUnreachable': '当前通道不支持',
+  'row.modelUnreachableHint': 'Trae 的目录里有这个模型，但没有任何聊天通道接受它，调用会返回 4001。保留可见而不是隐藏；打开它也不会变可用。',
   'row.modelsTestEnabled': '测试已启用模型',
   'row.modelsTestAll': '测试所有模型',
   'row.modelsTesting': '测试中 {done}/{total}…',

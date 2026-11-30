@@ -178,7 +178,7 @@ The following two models currently come from the **TraeCode (Trae IDE) channel**
 | `kimi-k2.8-preview` |
 | `qwen3.8-flash` |
 
-They **do appear in the model list** (Trae's directory advertises them), but the plugin has no channel that can call them yet. Sending a message with one selected produces an **explicit error**, for example:
+They **do appear in the model list** (Trae's directory advertises them), but the plugin has no channel that can call them yet. Those rows are labelled **"Not available on this channel"** in the card, and sending a message with one selected produces an **explicit error**, for example:
 
 ```
 Trae does not serve this model under the SOLO function the request used
@@ -186,6 +186,8 @@ Trae does not serve this model under the SOLO function the request used
 ```
 
 That is the upstream refusal stated plainly, rather than a silent failure or something that reads like a network fault. **Once Trae opens them up to the SOLO channel the plugin picks them up automatically** (the test is simply whether a callable id can be resolved) — no plugin upgrade needed.
+
+> **The label is measured, not guessed** (issues #108/#109, 2026-12-01): `qwen3.8-flash` was called under `solo_agent_remote`, `chat_v3` and `solo_work_lite` — all three answered `4001` — and it appears in **none** of the five chat functions' `get_detail_param` rosters. Adding `use_v2_process` / `is_new_pe` / `native_function_call` to the request (top level or inside `extra_info`, 8 variants in all) changed nothing: **all still `4001`**, because the failure happens at `config_name` validation, before any protocol version is consulted. Positive controls on the same account in the same window — `qwen3.8-max`, `qwen-3.7-plus`, `qwen-3.5` — all answered normally. Full evidence in [`docs/ISSUE108_109_DIAGNOSIS.md`](docs/ISSUE108_109_DIAGNOSIS.md).
 
 > **Why they are listed now (policy from 2026-10-02)**: such rows — present in the directory but with no resolvable callable id — used to be **hidden outright**, on the grounds that showing one only produces an error. But the callable rosters are issued **per account tier**: not seeing a model on a free account does not prove a paying account cannot call it (the reporter in issue #19 is on Pro, and their account calls models this machine's free account gets gated on). **Hiding models the user's own Trae IDE lists is worse than showing an explicit error**, so the behaviour is now: list everything, report refusals honestly.
 

@@ -553,6 +553,15 @@ const modelConfig = z.object({
   // disappears the moment the user ticks a checkbox, and the badge would then
   // wait for the next live refresh to come back.
   activityDiscount: z.any<TraeActivityDiscount>(),
+  // Issue #108/#109: the row is in the Remote directory but in NO chat
+  // function's wire roster, so upstream has no `config_name` to accept.
+  //
+  // Persisted for the same reason as `wireFunction` / `wireConfigName`: the
+  // settings channel rebuilds this document through THIS schema on every save,
+  // so a flag declared only on the runtime type is dropped the moment the user
+  // ticks any checkbox — and the row would then read as callable again until
+  // the next live discovery. Absent means the wire named it.
+  unreachable: z.boolean(),
 })
 
 /**

@@ -54,6 +54,25 @@ export interface TraeModelInfo {
    * models publish no `consumption_rate` at all.
    */
   activityDiscount?: TraeActivityDiscount
+  /**
+   * The row exists in the Remote directory but in NO chat function's wire
+   * roster, so `llm_utils_chat` has no `config_name` to accept for it.
+   *
+   * Measured 2026-12-01 (issue #108/#109): `qwen3.8-flash` is published by the
+   * Remote directory under `solo_agent_remote`, yet none of the five chat
+   * functions' `get_detail_param` rosters name it, and calling it under every
+   * one of them answers `4001 param is invalid`. Adding the client's
+   * `use_v2_process` / `is_new_pe` / `native_function_call` flags — at top level
+   * or inside `extra_info` — changed nothing (8 variants, all `4001`), because
+   * the failure happens at `config_name` validation, before any protocol
+   * version is consulted.
+   *
+   * The row is still ADVERTISED (a roster's silence is not proof of absence —
+   * the rosters are account-scoped), but the card says so instead of promising
+   * a model that cannot answer. Absent means "the wire named it", never
+   * "unknown".
+   */
+  unreachable?: boolean
 }
 
 /**
@@ -597,6 +616,11 @@ export function mergeTraeModelSources(
       },
       ...wireModel !== undefined && wireModel.id !== '' && wireModel.id !== model.id ? { wireConfigName: wireModel.id } : {},
       ...wireFunction === undefined ? {} : { wireFunction },
+      // No wire match at all: the bridge has no `config_name` upstream will
+      // accept, so the row is advertised but flagged (issue #108/#109). A row
+      // matched only by display name is NOT flagged — that is a rename, and the
+      // bridge rewrites the name correctly.
+      ...wireModel === undefined ? { unreachable: true } : {},
     })
   }
   // Rows the Remote skeleton does not know but the wire roster does (issue #46).

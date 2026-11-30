@@ -340,3 +340,37 @@ describe('TraeUsageCard model scope', () => {
     expect(document.querySelector('.dsm-trae-models-view')).toBeNull()
   })
 })
+
+describe('unreachable rows are labelled, not silently advertised (issue #108/#109)', () => {
+  /**
+   * A model the Remote directory publishes but no chat channel accepts answers
+   * `4001` on every call (measured: `qwen3.8-flash`). The card must SAY so on
+   * the row: without a label the user reads a normal model row and concludes
+   * the plugin is broken, which is exactly what both issues reported.
+   */
+  it('marks the row that has no callable channel and leaves reachable rows bare', async () => {
+    const { scope } = makeScope()
+    stubFetch(usageDocument([
+      model('qwen3.8-flash', { unreachable: true }),
+      model('glm-5.2', { wireFunction: 'solo_work_remote' }),
+    ], []))
+    await renderModels(scope)
+
+    const labelled = Array.from(document.querySelectorAll('.dsm-trae-model-unreachable'))
+      .map(node => node.textContent ?? '')
+    expect(labelled).toEqual(['row.modelUnreachable'])
+
+    // The label sits on the RIGHT row, not merely somewhere on the page.
+    const unreachableRow = document.querySelector('.dsm-trae-model-unreachable')?.closest('.dsm-trae-model')
+    expect(unreachableRow?.textContent).toContain('qwen3.8-flash')
+    expect(unreachableRow?.textContent).not.toContain('glm-5.2')
+  })
+
+  it('carries the explanation as a title so the label is not a dead end', async () => {
+    const { scope } = makeScope()
+    stubFetch(usageDocument([model('qwen3.8-flash', { unreachable: true })], []))
+    await renderModels(scope)
+    const node = document.querySelector('.dsm-trae-model-unreachable')
+    expect(node?.getAttribute('title')).toBe('row.modelUnreachableHint')
+  })
+})

@@ -1,5 +1,32 @@
 # Changelog
 
+## 4.19.6 (2026-12-01)
+
+### Fixes
+
+#### 卡片标出「当前通道不支持」的模型，不再让它们看起来可用（issue #108 / #109）
+
+`qwen3.8-flash` 这类模型：Trae 的 Remote 目录里有它，但**五个聊天通道的
+`get_detail_param` 名册里一个都没有**。插件此前把它们当普通行呈现，用户点了发现
+4001，读到的是「插件坏了」而不是「上游不提供」。
+
+现在这类行（`unreachable: true`）在模型名旁标出「当前通道不支持」，鼠标悬停给出
+原因。行**仍然可见**（名册沉默不等于不存在，账号档位不同的用户可能能调），只是
+不再读作可用。
+
+两个 issue 的根因主张都被实测证伪，取证记在 `docs/ISSUE108_109_DIAGNOSIS.md`：
+
+- **#108 说 Seed-Code 应改走 `chat_v3`**：实测 `solo_agent_remote` / `chat_v3` /
+  `solo_coder` 三个通道**全部 OK**，插件当前的归属本来就是对的，不需要改。
+- **#109 说 qwen3.8-flash 缺 v2 协议字段**：给请求加 `use_v2_process` /
+  `is_new_pe` / `native_function_call`（顶层与 `extra_info` 两种位置，8 种组合）
+  **全部仍是 4001**。真因是 `config_name` 不在任何名册里——校验失败发生在协议
+  版本判断之前。
+- **阳性对照**：同账号同时段 `qwen3.8-max` / `qwen-3.7-plus` / `qwen-3.5` 均正常，
+  排除凭据、网络、限流。
+
+复现脚本 `node scripts/probe-issue108-109.mjs`（零额度，只读名册与 remote 目录）。
+
 ## 4.19.5 (2026-11-30)
 
 ### Fixes

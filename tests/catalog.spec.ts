@@ -874,3 +874,37 @@ describe('only callable models are ever served', () => {
     }
   })
 })
+
+describe('unreachable rows (issue #108/#109)', () => {
+  /**
+   * A remote row with NO wire match is not callable: the plugin sends its
+   * display id as `config_name` and every chat function answers `4001`
+   * (measured 2026-12-01: `qwen3.8-flash` is in the Remote directory but in
+   * none of the five chat functions' wire rosters, and 4001s under every one).
+   * The row must still be VISIBLE — silence is not proof of absence — but it
+   * has to say so, or the card promises a model that cannot answer.
+   */
+  it('marks a remote row with no wire match as having no callable channel', () => {
+    const remote: TraeDiscoveredModel[] = [
+      { id: 'qwen3.8-flash', name: 'Qwen3.8-Flash', multimodal: false, reasoningSupported: false },
+      { id: 'glm-5.2', name: 'GLM-5.2', multimodal: false, reasoningSupported: false },
+    ]
+    const wire = [{ id: 'glm-5.2', name: 'GLM-5.2' }]
+    const merged = mergeTraeModelSources(remote, wire)
+    const unreachable = merged.find(model => model.id === 'qwen3.8-flash')
+    const reachable = merged.find(model => model.id === 'glm-5.2')
+    expect(unreachable?.unreachable).toBe(true)
+    expect(reachable?.unreachable).toBeUndefined()
+  })
+
+  it('does not mark a row whose wire match came through the display name', () => {
+    // The join is id-first then name: a renamed config is still reachable.
+    const remote: TraeDiscoveredModel[] = [
+      { id: 'Doubao-Seed-Code', name: 'Seed-Code', multimodal: false, reasoningSupported: false },
+    ]
+    const wire = [{ id: 'Doubao_1_6', name: 'Seed-Code' }]
+    const merged = mergeTraeModelSources(remote, wire)
+    expect(merged[0]?.unreachable).toBeUndefined()
+    expect(merged[0]?.wireConfigName).toBe('Doubao_1_6')
+  })
+})
