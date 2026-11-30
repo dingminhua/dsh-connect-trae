@@ -7,6 +7,7 @@ import { normalizeTraeToolSchema } from './raw-chat.ts'
 import { parseTraeActivityDiscount, type TraeActivityDiscount } from './promo.ts'
 import { assertSupportedRegion, REGION_GATEWAYS, TRAE_ENTERPRISE_HOST, regionOfCredential, type TraeRegion } from './region.ts'
 import { parseReasoningCapability, type TraeReasoningCapability } from './reasoning.ts'
+import { describeFetchError } from './fetch-error.ts'
 import type { TraeChatResult, TraeUpstreamErrorKind } from './upstream.ts'
 
 /**
@@ -484,7 +485,7 @@ export class TraeSoloUpstreamClient {
         method: 'POST', headers, body: prepared, signal: signal ?? AbortSignal.timeout(120_000),
       })
     } catch (error: unknown) {
-      return { ok: false, status: 0, kind: 'server', message: `transport error: ${String(error)}` }
+      return { ok: false, status: 0, kind: 'server', message: `transport error: ${describeFetchError(error)}` }
     }
     if (response.ok) {
       /**

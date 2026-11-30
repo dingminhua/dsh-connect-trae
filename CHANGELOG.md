@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.19.5 (2026-11-30)
+
+### Fixes
+
+#### 传输层失败保留 error.cause 短码，502 消息不再同形（issue #107）
+
+**症状。** Node 的 `fetch`（undici）不管底层是 DNS 失败、连接被拒、连接重置还是代理掐断，抛的都是同一个 `TypeError: fetch failed`，真正原因挂在 `error.cause`。三处传输 catch 用 `String(error)` 把它丢了，用户拿到的 502 全是同一句 `transport error: TypeError: fetch failed`，无法定位。报告者实测同一网关、只改 DNS 结果顺序：默认 AAAA 优先时 `ECONNRESET`，ipv4first 时 HTTP 200——cause 里明明写着 `ECONNRESET`，却被吞掉。
+
+**改法。** 新增 `src/fetch-error.ts` 的 `describeFetchError()`：沿一层 `error.cause` 取短码拼在 `fetch failed` 后面（有 `code` 取 `code`，否则退化到 cause 的构造器名），只拼短码不拼整段原因（卡片理由行有 72 字上限，长文本会被截断反而更难读）。接入三处传输 catch：`src/solo.ts:487`（SOLO 对话）、`src/solo-bridge.ts:665`（SSE 流读取）、`src/raw-upstream.ts:102`（Raw Chat v2）。
+
+**兼容边界（都没碰）。** 保留 `transport error: ` 前缀且 `[CODE]` 拼在 `fetch failed` 之后，所以 pi-ai 按 `transport error` 判可重试、`/transport error:.*fetch failed/iu` 的判别、`classifyTraeFailure`、`raw-capability` 与 `model-probe` 的 `status === 0`、账号池按 kind 分类的逻辑全部不变。只改报错文本，不动 kind / status。IPv6 不可达属于环境问题，没有在插件里设 `dns.setDefaultResultOrder("ipv4first")`（进程级副作用），受影响用户自行用 Node 的 `--dns-result-order=ipv4first`。
+
+**测试（先红后绿 + 变异验证）。** 新增 `tests/issue107-fetch-error-cause.spec.ts` 7 例：helper 5 例（ENOTFOUND、refused/reset/timeout、无 code 退化、cause-less 不变、正则仍匹配）＋ 三处接线各 1 例。实现前确认失败，实现后 7/7 通过；把三处接线逐个改回 `String(error)` 做变异验证，每次对应用例立刻红。
+
 ## 4.19.4 (2026-11-29)
 
 ### Fixes

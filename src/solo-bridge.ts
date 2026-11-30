@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { SseDecoder, decodeTraeEvent } from './sse.ts'
 import { toolCallsDefect } from './tool-call-completeness.ts'
 import type { ToolCallDefect, ToolCallDraft } from './tool-call-completeness.ts'
+import { describeFetchError } from './fetch-error.ts'
 import { TraeStreamFailure } from './upstream.ts'
 import type { TraeCatalog } from './catalog.ts'
 import type { TraeChatResult, TraeUpstreamClient, TraeUpstreamErrorKind } from './upstream.ts'
@@ -662,7 +663,7 @@ async function openTraeSource(response: Response): Promise<
     }
   } catch (error) {
     reader.releaseLock()
-    return { ok: false, status: 0, kind: 'server', message: `transport error: ${String(error)}` }
+    return { ok: false, status: 0, kind: 'server', message: `transport error: ${describeFetchError(error)}` }
   }
   return { ok: true, source: replayTraeSource(buffered, reader, ended, pending) }
 }

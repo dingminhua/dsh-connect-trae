@@ -4,6 +4,7 @@ import { buildTraeCnHeaders, traeEndpoint } from './protocol.ts'
 import { assertSupportedRegion, REGION_GATEWAYS, regionOfCredential } from './region.ts'
 import { buildTraeRawChatDraft, TRAE_RAW_CHAT_V2_PATH, type RawChatMessage, type RawChatTool } from './raw-chat.ts'
 import { traeRawChatExtraInfo, type TraeRawChatRuntimeConfig } from './raw-runtime-config.ts'
+import { describeFetchError } from './fetch-error.ts'
 import type { TraeChatResult, TraeUpstreamErrorKind } from './upstream.ts'
 
 export interface TraeRawChatConfig {
@@ -99,7 +100,7 @@ export class TraeRawChatUpstreamClient {
         method: 'POST', headers, body: JSON.stringify(body), signal: signal ?? AbortSignal.timeout(30_000),
       })
     } catch (error: unknown) {
-      return { ok: false, status: 0, kind: 'server', message: `transport error: ${String(error)}` }
+      return { ok: false, status: 0, kind: 'server', message: `transport error: ${describeFetchError(error)}` }
     }
     if (response.ok) return { ok: true, response }
     const text = (await response.text()).slice(0, 1024)
