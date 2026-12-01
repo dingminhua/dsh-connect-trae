@@ -90,3 +90,74 @@
 - **#109**：不改代码。要真正支持 `qwen3.8-flash` 需要接入 IDE 的 `create_agent_task`
   通道（有状态会话协议，成本高，见 `CODEC_CHANNEL_FEASIBILITY.md`），不是加几个请求字段。
   建议在卡片上把它标为「当前通道不支持」，与另外两个模型一致。
+
+## 四、补充取证：Trae IDE 自己的模型列表来源（2026-12-02）
+
+报告者在 #108 关闭后补充：他在 Trae 客户端里数出 **21 个内置模型**，其中**只有**
+`Seed-Code` 和 `qwen3.8-flash` 报 4001，其余全部正常。这个观察很关键，于是去查了
+Trae IDE 自己那个模型列表的来源。
+
+### 4.1 来源是 `batch_get_detail_param`，不是 `get_detail_param`
+
+插件读的是 `get_detail_param`（一次问一个 function），而 IDE 的模型菜单读的是
+**`batch_get_detail_param`**（`src/model-detail.ts`，一次问 **22 个** function）。
+两者返回的行数差很多，这也是「IDE 有、插件没有」的结构性原因。
+
+22 个 function 的并集：**111 个 config_name**。
+
+| function | 行数 | | function | 行数 |
+|---|---|---|---|---|
+| `solo_work_remote` | 56 | | `solo_agent_remote` | 53 |
+| `solo_agent` | 56 | | `chat_v3` | 52 |
+| `solo_work_lite` | 45 | | `solo_coder` | 44 |
+| `solo_agent_lite` | 39 | | `builder` | 37 |
+| `chat` | 32 | | `solo_design_lite` / `_remote` | 24 / 24 |
+| `inline_chat` | 7 | | `ui_builder_v2` / `solo_builder` | 6 / 6 |
+| `utils` | 8 | | `code_review_summary` | 7 |
+| `multimodal` / `system_diagnosis` | 5 / 5 | | `custom_agent_generation` | 4 |
+| `git_ai` | 2 | | `code_reviewer` | 6 |
+
+### 4.2 两个目标模型在并集里的位置
+
+| 模型 | 结论 |
+|---|---|
+| `Doubao-Seed-Code` | 出现在 **9 个** function：`solo_coder`、`chat_v3`、`builder_v3`、`builder`、`chat`、`inline_chat`、`solo_agent`、`solo_agent_remote`、`solo_agent_lite` |
+| `qwen3.8-flash` | 在 111 个 config 里**完全不存在** |
+
+### 4.3 Seed-Code 逐通道实测（9 个通道全部试过）
+
+| 通道 | 结果 |
+|---|---|
+| `solo_agent_remote` | **OK** |
+| `chat_v3` | **OK** |
+| `solo_coder` | **OK** |
+| `solo_agent` | **OK** |
+| `builder_v3` | **OK** |
+| `solo_agent_lite` | **OK** |
+| `builder` | `4023`（这条路由不认识这个模型名） |
+| `chat` | `4023` |
+| `inline_chat` | 传输层报错 |
+
+**所以 Seed-Code 不是「坏了」，是「部分通道可用」**：6 个通、2 个 4023、1 个报错。
+
+### 4.4 这解释了两个报告的差异
+
+- 报告者 4.19.3 上 Seed-Code 报 4001 → 他走到的通道**不在这 6 个可用通道里**；
+- 补丁把 `wireFunction` 硬钉成 `chat_v3` → 恰好落在可用集合，所以「修好了」；
+- 我在 4.19.5 上测出 OK → 默认走 `solo_agent_remote`，**也在**可用集合里。
+
+**4.19.3 → 4.19.6 之间模型解析代码零改动**（`git log v4.19.3..v4.19.6` 只有签到设备号、
+`error.cause`、取证文档、卡片标记四个提交）。所以差异不在版本，而在**账号档位下发的
+名册**——不同账号拿到的 `config_info_list` 不同，落到哪个通道就不同。
+
+**结论不变**：`qwen3.8-flash` 是真不可用（111 个 config 里没有它）；`Seed-Code` 是可用
+的，不需要改通道归属。
+
+### 4.5 复现
+
+```bash
+node scripts/probe-issue108-109.mjs          # 零额度：五个聊天通道名册 + remote 目录
+```
+
+22-function 快照可用 `buildTraeModelDetailRequest('')` + `TRAE_MODEL_DETAIL_PATH`
+（`src/model-detail.ts`）自行复跑，同样是零额度。
