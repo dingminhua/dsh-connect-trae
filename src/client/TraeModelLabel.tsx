@@ -75,6 +75,7 @@ import type { TraeWebModel } from '../status-paths.ts'
  */
 export const TRAE_MODEL_LABEL_PROVIDERS: readonly string[] = TRAE_PANELS.map(providerOfPanel)
 import { en, zh } from './locales.ts'
+import { resolveRequestUrl } from './request-url.ts'
 import type { TraeSettingsKey } from './locales.ts'
 
 /** How long a fetched snapshot is trusted, in milliseconds. */
@@ -112,7 +113,7 @@ async function statusNow(panel: TraePanel): Promise<StatusSnapshot | undefined> 
     // The answer is per PANEL: `enterprise` shares the CN credential but bills a
     // different pool and serves a different roster, so asking without the panel
     // would show one roster's promotions on another's models.
-    const response = await fetch(withTraeRegionFastDetail(TRAE_USAGE_PATH, panel), {
+    const response = await fetch(resolveRequestUrl(withTraeRegionFastDetail(TRAE_USAGE_PATH, panel)), {
       headers: { accept: 'application/json' },
       credentials: 'same-origin',
     })

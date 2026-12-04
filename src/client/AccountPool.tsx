@@ -33,6 +33,7 @@ import type {
 } from '../status-paths.ts'
 import { writeSettingsField } from './TraeUsageCard.tsx'
 import { POOL_TEST_TIMEOUT_MS, applyTestLine, outcomeLabel, testLinesOf } from './pool-test.ts'
+import { resolveRequestUrl } from './request-url.ts'
 import type { TraeSettingsKey } from './locales.ts'
 
 /**
@@ -449,7 +450,7 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
     const controller = new AbortController()
     const timer = setTimeout(() => { controller.abort() }, POOL_TEST_TIMEOUT_MS)
     try {
-      const response = await fetch(withTraePoolAction(panel, 'test'), { method: 'POST', signal: controller.signal })
+      const response = await fetch(resolveRequestUrl(withTraePoolAction(panel, 'test')), { method: 'POST', signal: controller.signal })
       const seen = new Set<string>()
       let sawAny = false
       // Streamed, so each finished account lands while the rest still run.
@@ -493,7 +494,7 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
     const controller = new AbortController()
     const timer = setTimeout(() => { controller.abort() }, POOL_TEST_TIMEOUT_MS)
     try {
-      const response = await fetch(withTraePoolAccount(panel, 'test', account.accountId), { method: 'POST', signal: controller.signal })
+      const response = await fetch(resolveRequestUrl(withTraePoolAccount(panel, 'test', account.accountId)), { method: 'POST', signal: controller.signal })
       let sawAny = false
       const logged = new Set<string>()
       for await (const line of testLinesOf(response)) {
@@ -582,7 +583,7 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
     setDeletingIds(prev => new Set(prev).add(account.accountId))
     setDeleteHint(undefined)
     try {
-      const response = await fetch(withTraePoolAccount(panel, 'delete', account.accountId), { method: 'POST' })
+      const response = await fetch(resolveRequestUrl(withTraePoolAccount(panel, 'delete', account.accountId)), { method: 'POST' })
       const body = await response.json() as (TraeWebPoolDeleteAnswer & { reason?: string }) | undefined
       if (!response.ok) throw new Error(renderRouteError(t, response.status, body))
       const blocked = body?.blockedApps ?? []

@@ -33,6 +33,7 @@ import type { TraeRegion } from '../region.ts'
 import type { TraeTransferPreview } from '../status-paths.ts'
 import type { TraeSettingsKey } from './locales.ts'
 import { BusyOverlay } from './BusyOverlay.tsx'
+import { resolveRequestUrl } from './request-url.ts'
 
 /** How long the veil may wait for the card's re-read before it comes down. */
 const REFRESH_SETTLE_TIMEOUT_MS = 5_000
@@ -128,7 +129,7 @@ export function AccountTransfer({ t, region, accounts, onChanged, hideLabel = fa
     if (selected.size === 0) return
     setPhase({ kind: 'exporting' })
     try {
-      const response = await fetch(withTraeTransferAction(TRAE_TRANSFER_PATH, region, 'export'), {
+      const response = await fetch(resolveRequestUrl(withTraeTransferAction(TRAE_TRANSFER_PATH, region, 'export')), {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         credentials: 'same-origin',
@@ -154,7 +155,7 @@ export function AccountTransfer({ t, region, accounts, onChanged, hideLabel = fa
     try {
       const text = await file.text()
       importText.current = text
-      const response = await fetch(withTraeTransferAction(TRAE_TRANSFER_PATH, region, 'preview'), {
+      const response = await fetch(resolveRequestUrl(withTraeTransferAction(TRAE_TRANSFER_PATH, region, 'preview')), {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         credentials: 'same-origin',
@@ -180,7 +181,7 @@ export function AccountTransfer({ t, region, accounts, onChanged, hideLabel = fa
     if (preview === undefined || importSelected.size === 0 || importText.current === '') return
     setPhase({ kind: 'importing' })
     try {
-      const response = await fetch(withTraeTransferAction(TRAE_TRANSFER_PATH, region, 'import'), {
+      const response = await fetch(resolveRequestUrl(withTraeTransferAction(TRAE_TRANSFER_PATH, region, 'import')), {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         credentials: 'same-origin',

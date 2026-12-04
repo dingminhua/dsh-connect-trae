@@ -69,6 +69,7 @@ import type { ExpiryNotice } from './expiry-ladder.ts'
 import { planText } from './plan-text.ts'
 import type { TraeWebAccountCredit, TraeWebAccountState, TraeWebCreditExpiry, TraeWebPayStatus, TraeWebUsage } from '../status-paths.ts'
 import { refreshIntervalMsOf, withTraePoolAction } from '../status-paths.ts'
+import { resolveRequestUrl } from './request-url.ts'
 import { POOL_TEST_TIMEOUT_MS, applyTestLine, outcomeLabel, testLinesOf } from './pool-test.ts'
 import type { TraeRegion } from '../region.ts'
 import type { TraeSettingsKey } from './locales.ts'
@@ -396,7 +397,7 @@ export function ComposerPoints(props: ComposerPointsProps) {
     if (signal?.aborted === true) return
     const task = (async (): Promise<void> => {
       try {
-        const response = await fetch(withTraeRegion(TRAE_USAGE_PATH, activeRegion), {
+        const response = await fetch(resolveRequestUrl(withTraeRegion(TRAE_USAGE_PATH, activeRegion)), {
           headers: { accept: 'application/json' },
           credentials: 'same-origin',
           ...signal === undefined ? {} : { signal },
@@ -430,7 +431,7 @@ export function ComposerPoints(props: ComposerPointsProps) {
   const fetchAccountCredits = useCallback(async (signal?: AbortSignal): Promise<void> => {
     if (activeRegion === undefined) return
     try {
-      const response = await fetch(withTraeRegion(TRAE_ACCOUNT_CREDITS_PATH, activeRegion), {
+      const response = await fetch(resolveRequestUrl(withTraeRegion(TRAE_ACCOUNT_CREDITS_PATH, activeRegion)), {
         headers: { accept: 'application/json' },
         credentials: 'same-origin',
         ...signal === undefined ? {} : { signal },
@@ -490,7 +491,7 @@ export function ComposerPoints(props: ComposerPointsProps) {
     const entries = await Promise.all(roster.map(async account => {
       try {
         const response = await fetch(
-          `${withTraeRegion(TRAE_ACCOUNT_STATUS_PATH, 'ai')}&accountId=${encodeURIComponent(account.id)}`,
+          resolveRequestUrl(`${withTraeRegion(TRAE_ACCOUNT_STATUS_PATH, 'ai')}&accountId=${encodeURIComponent(account.id)}`),
           { headers: { accept: 'application/json' }, credentials: 'same-origin', ...signal === undefined ? {} : { signal } },
         )
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
@@ -624,7 +625,7 @@ export function ComposerPoints(props: ComposerPointsProps) {
     const controller = new AbortController()
     const timer = setTimeout(() => { controller.abort() }, POOL_TEST_TIMEOUT_MS)
     try {
-      const response = await fetch(withTraePoolAction(activeRegion, 'test'), {
+      const response = await fetch(resolveRequestUrl(withTraePoolAction(activeRegion, 'test')), {
         method: 'POST',
         headers: { accept: 'application/json' },
         credentials: 'same-origin',
