@@ -25,6 +25,29 @@ export interface AutoCheckinState {
   deviceBlocked: boolean
   failures: number
   retryAt: number
+  /**
+   * What the LAST batch actually did, per outcome (issue #106 observability).
+   *
+   * `failures: 0` alone cannot tell "this round claimed the reward" from "the
+   * account had already claimed earlier today, so this round was an idempotent
+   * no-op" — both leave it at zero. The reporter who verified the 4.19.4 fix had
+   * to cross-check reward packages over the usage API to tell them apart, and
+   * said the state file should be able to answer it on its own.
+   *
+   * Absent on state files written before this field existed; a reader must treat
+   * that as "unknown", never as "nothing happened".
+   */
+  lastRound?: CheckinRoundOutcome
+}
+
+/** One batch's outcome counts, so a state file can explain itself. */
+export interface CheckinRoundOutcome {
+  /** Rewards this round actually claimed. */
+  claimed: number
+  /** Accounts that had already claimed earlier today (idempotent no-op). */
+  already: number
+  /** Accounts whose claim genuinely failed and will be retried. */
+  failed: number
 }
 
 /** 按运行机器的本地日期组织进度；领取资格始终以服务器响应为准。 */
@@ -61,9 +84,17 @@ export function foldCheckin(
     ? 30 * 60_000 : Math.min(30 * 60_000, 30_000 * 2 ** Math.min(failures, 6))
   const random = options.random ?? Math.random
   const spread = Math.round(step * RETRY_SPREAD_RATIO * spreadUnit(random))
+  // `device-already` is deliberately NOT counted as `claimed`: it is a refusal,
+  // and folding it into the claimed figure would recreate exactly the confusion
+  // this field exists to remove.
+  const lastRound: CheckinRoundOutcome = {
+    claimed: rows.filter(row => row.status === 'claimed').length,
+    already: rows.filter(row => row.status === 'already').length,
+    failed: rows.filter(row => row.status === 'failed').length,
+  }
   return { day: state.day, done: [...done],
     deviceBlocked: spent,
-    failures, retryAt: now + step + spread }
+    failures, retryAt: now + step + spread, lastRound }
 }
 
 /** A random source is allowed to be anything; the spread only ever needs 0～1. */

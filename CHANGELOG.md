@@ -1,5 +1,32 @@
 # Changelog
 
+## 4.19.8 (2026-12-04)
+
+### Improvements
+
+#### 签到状态文件记录「本轮实际做了什么」（issue #106 可观测性）
+
+**背景。** 报告者核实 4.19.4 修复时发现：`failures: 0` 无法区分「本轮真的签成了」和「这个账号今天
+早已领过、本轮只是幂等返回 0」——两种情况都让它归零。他只能靠 usage 接口里奖励包是否真实存在
+来交叉确认（两账号各到账 100 积分），并指出状态文件本身应该能回答这个问题。
+
+**改法。** `AutoCheckinState` 新增可选字段 `lastRound: { claimed, already, failed }`，由
+`foldCheckin` 按本轮每个账号的最终状态计数：
+
+- `claimed` — 本轮真正领到奖励的账号数；
+- `already` — 今天早些时候已领、本轮幂等的账号数；
+- `failed` — 真正失败、会重试的账号数。
+
+`device-already` **不计入** `claimed`——它是拒绝，把它算成「领到了」正好会重新制造这个字段要
+消除的混淆。
+
+**兼容性。** 字段可选：老状态文件没有它，读取方按「未知」处理，绝不当作「什么都没发生」。
+`auto-checkin-store.ts` 的整体校验不需要改（可选字段自动透传）。
+
+**测试（先红后绿 + 变异验证）。** `tests/auto-checkin.spec.ts` 新增 3 例：claimed 轮、
+幂等轮（`failures` 为 0 但 `claimed` 为 0）、混合轮（含 failed / device-already / disabled）。
+把 `already` 的计数改成统计 `claimed` 做变异，3 条断言同时变红。
+
 ## 4.19.7 (2026-12-04)
 
 ### Fixes

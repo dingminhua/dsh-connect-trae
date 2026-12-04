@@ -87,3 +87,44 @@ describe('automatic check-in', () => {
     expect(at(0)).toBeGreaterThanOrEqual(now + 30_000)
   })
 })
+
+describe('last round outcome (issue #106 observability)', () => {
+  /**
+   * `failures: 0` cannot distinguish "this round really claimed the reward" from
+   * "the account had already claimed earlier today and this round was an
+   * idempotent no-op". The reporter confirmed the 4.19.4 fix by cross-checking
+   * the reward packages over the usage API, and noted the state file alone could
+   * not have told him — a diagnostics gap, not a defect.
+   *
+   * `lastRound` records what the batch actually did, so the file answers that
+   * question on its own.
+   */
+  it('records a claimed round as claimed', () => {
+    const result = foldCheckin(empty(), [
+      { accountId: 'a', accountName: 'A', status: 'claimed' },
+      { accountId: 'b', accountName: 'B', status: 'claimed' },
+    ], now)
+    expect(result.lastRound).toEqual({ claimed: 2, already: 0, failed: 0 })
+  })
+
+  it('records an idempotent round as already, not as claimed', () => {
+    // The case the reporter could not read off the file: both accounts had
+    // claimed earlier, so this round claimed nothing — and `failures` is 0.
+    const result = foldCheckin(empty(), [
+      { accountId: 'a', accountName: 'A', status: 'already' },
+      { accountId: 'b', accountName: 'B', status: 'already' },
+    ], now)
+    expect(result.failures).toBe(0)
+    expect(result.lastRound).toEqual({ claimed: 0, already: 2, failed: 0 })
+  })
+
+  it('counts failures and device refusals without inflating claimed', () => {
+    const result = foldCheckin(empty(), [
+      { accountId: 'a', accountName: 'A', status: 'claimed' },
+      { accountId: 'b', accountName: 'B', status: 'failed' },
+      { accountId: 'c', accountName: 'C', status: 'device-already' },
+      { accountId: 'd', accountName: 'D', status: 'disabled' },
+    ], now)
+    expect(result.lastRound).toEqual({ claimed: 1, already: 0, failed: 1 })
+  })
+})
