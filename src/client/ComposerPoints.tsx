@@ -71,7 +71,7 @@ import type { TraeWebAccountCredit, TraeWebAccountState, TraeWebCreditExpiry, Tr
 import { refreshIntervalMsOf, withTraePoolAction } from '../status-paths.ts'
 import { resolveRequestUrl } from './request-url.ts'
 import { POOL_TEST_TIMEOUT_MS, applyTestLine, outcomeLabel, testLinesOf } from './pool-test.ts'
-import { renderRouteError } from './AccountPool.tsx'
+import { poolFailureOf } from './AccountPool.tsx'
 import type { TraeRegion } from '../region.ts'
 import type { TraeSettingsKey } from './locales.ts'
 import type { TraeUsageCardInjected } from './TraeUsageCard.tsx'
@@ -637,10 +637,7 @@ export function ComposerPoints(props: ComposerPointsProps) {
       // plain JSON body, and the NDJSON reader yields zero lines from it — the
       // catch below then reported only "Could not test the pool" and threw the
       // route's reason away. This was the one `test` fetch left unchecked.
-      if (!response.ok) {
-        const body = await response.json().catch(() => undefined) as { reason?: unknown, error?: unknown } | undefined
-        throw new Error(renderRouteError(t, response.status, body))
-      }
+      if (!response.ok) throw new Error(await poolFailureOf(t, response))
       let failure: string | undefined
       let sawAny = false
       /**
@@ -675,7 +672,7 @@ export function ComposerPoints(props: ComposerPointsProps) {
     } catch (error: unknown) {
       if (mounted.current && !controller.signal.aborted) {
         // Carry the message the throw already composed. A refusal arrives here
-        // as the translated reason from `renderRouteError`; reporting the fixed
+        // as the translated reason from `poolFailureOf`; reporting the fixed
         // "Could not test the pool" instead is how this surface kept saying
         // nothing useful while the card next to it named the cause.
         setTestFailed(error instanceof Error && error.message !== ''
