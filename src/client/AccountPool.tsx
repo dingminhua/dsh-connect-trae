@@ -220,7 +220,15 @@ function servingAccount(pool: TraeWebPool): TraeWebPoolAccount | undefined {
  * TEXT (never crash). `origin-not-trusted`/`pool-unavailable` carry no body, so
  * they get a dedicated copy line keyed off the status.
  */
-function renderRouteError(t: T, status: number, body: { reason?: unknown } | undefined): string {
+/**
+ * Turn a refused pool request into the user's language.
+ *
+ * Exported because the composer's credit popover drives the SAME route and was
+ * the one caller that never checked `response.ok`, so it reported every refusal
+ * as "Could not test the pool" — losing the reason this function exists to
+ * translate.
+ */
+export function renderRouteError(t: T, status: number, body: { reason?: unknown } | undefined): string {
   if (status === 403 && body?.reason === 'origin-not-trusted') return t('row.poolErrOrigin')
   if (status === 503) return t('row.poolErrUnavailable')
   if (status === 405) return t('row.poolErrMethod')
