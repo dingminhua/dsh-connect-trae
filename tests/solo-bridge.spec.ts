@@ -753,3 +753,31 @@ describe('issue #85: a quoted code must not disarm the classification', () => {
     }
   })
 })
+
+describe('2001 message routing (issue #111)', () => {
+  /**
+   * `2001` carries two COMPLETELY different conditions under one code:
+   *
+   *  - `no function config found for appId=…` (issue #39) — the roster came
+   *    back empty and self-resolved later. Transient, wait it out.
+   *  - `missing new user promo request identity` (issue #111) — the request body
+   *    is missing `session_id` for a new-user promo model. Deterministic; no
+   *    amount of waiting fixes it, and telling the user it is "an upstream
+   *    condition, not a local problem" sends them to wait for nothing.
+   *
+   * The hint is chosen by the upstream's own message, because the code alone
+   * cannot tell them apart.
+   */
+  const failure = (message: string) => ({ code: 2001, message, extra: undefined })
+
+  it('reads a promo-identity refusal as a request-body problem', () => {
+    const text = describeTraeFailure(failure('missing new user promo request identity'))
+    expect(text).toContain('new-user promo')
+    expect(text).not.toContain('has not published its function config')
+  })
+
+  it('keeps the transient reading for the empty-roster message', () => {
+    const text = describeTraeFailure(failure('no function config found for appId=6eefa01c, function=solo_work_remote'))
+    expect(text).toContain('has not published its function config')
+  })
+})

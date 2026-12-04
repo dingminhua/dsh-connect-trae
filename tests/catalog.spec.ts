@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { TraeDiscoveredModel } from '../src/model-metadata.ts'
+import type { TraeModelInfo } from '../src/catalog.ts'
 import {
   applyContextBudgets,
   applyImageSelection,
+  applyUnreachableVerdict,
+  displayedCatalog,
   withChatCallableFunctions,
   deriveCatalog,
   discoveredCatalog,
@@ -906,5 +909,128 @@ describe('unreachable rows (issue #108/#109)', () => {
     const merged = mergeTraeModelSources(remote, wire)
     expect(merged[0]?.unreachable).toBeUndefined()
     expect(merged[0]?.wireConfigName).toBe('Doubao_1_6')
+  })
+})
+
+describe('applyUnreachableVerdict (stale saved catalogs)', () => {
+  /**
+   * `lastCatalog` is a SAVED snapshot. A user who saved one before 4.19.6 has
+   * no `unreachable` field on any row, so the card would never show the label
+   * until they manually refreshed the directory — the fix would look broken on
+   * exactly the accounts that reported the problem.
+   *
+   * The verdict must therefore be re-derived at read time from the LIVE wire
+   * map, not trusted from the snapshot. Measured 2026-12-02: the saved
+   * `qwen3.8-flash` row carried no `unreachable` field at all.
+   */
+  it('marks a saved row the live wire does not name', () => {
+    const saved: TraeModelInfo[] = [
+      { id: 'qwen3.8-flash', name: 'Qwen3.8-Flash', wireFunction: 'solo_agent_remote' },
+      { id: 'glm-5.2', name: 'GLM-5.2', wireFunction: 'solo_work_remote' },
+    ]
+    const callable = new Set(['glm-5.2'])
+    const out = applyUnreachableVerdict(saved, callable)
+    expect(out.find(m => m.id === 'qwen3.8-flash')?.unreachable).toBe(true)
+    expect(out.find(m => m.id === 'glm-5.2')?.unreachable).toBeUndefined()
+  })
+
+  it('clears a stale mark when the live wire now names the row', () => {
+    // Upstream can open a model up later (glm-5.3-flash and
+    // deepseek-v4.1-flash both went this way). A mark frozen in a save must
+    // not outlive the condition that produced it.
+    const saved: TraeModelInfo[] = [
+      { id: 'qwen3.8-flash', name: 'Qwen3.8-Flash', wireFunction: 'solo_agent_remote', unreachable: true },
+    ]
+    const out = applyUnreachableVerdict(saved, new Set(['qwen3.8-flash']))
+    expect(out[0]?.unreachable).toBeUndefined()
+  })
+
+  it('returns rows untouched when the wire map is not authoritative', () => {
+    // `wire.resolved === false` means discovery never produced a roster (a
+    // restricted network, a failed read). Marking every row unreachable then
+    // would be a false accusation, so the verdict is left alone.
+    const saved: TraeModelInfo[] = [
+      { id: 'qwen3.8-flash', name: 'Qwen3.8-Flash' },
+      { id: 'glm-5.2', name: 'GLM-5.2', unreachable: true },
+    ]
+    expect(applyUnreachableVerdict(saved, undefined)).toEqual(saved)
+  })
+})
+
+describe('unreachable is judged against the RAW wire roster', () => {
+  /**
+   * The bug this pins (found 2026-12-02 on a live host, AFTER 4.19.6 shipped):
+   * the first wiring judged `unreachable` against `wire.callableKeys`, which is
+   * built from the MERGED rows — and those include Remote-only rows. So
+   * `qwen3.8-flash` was in the "callable" set precisely because the merge had
+   * already admitted it, and the label never appeared. The card showed a normal
+   * row for a model that answers 4001 on every channel.
+   *
+   * The fix is a separate `rosterKeys` set built from the raw `get_detail_param`
+   * roster. These tests pin the semantic difference the two sets carry.
+   */
+  it('a merged row that no wire entry names is unreachable even though it is in callableKeys', () => {
+    // What the merge produced: qwen3.8-flash is a row (from Remote only).
+    const mergedRows: TraeModelInfo[] = [
+      { id: 'qwen3.8-flash', name: 'Qwen3.8-Flash', wireFunction: 'solo_agent_remote' },
+      { id: 'glm-5.2', name: 'GLM-5.2', wireFunction: 'solo_work_remote' },
+    ]
+    // `callableKeys` (dropDeadModels' filter) contains BOTH — that is why the
+    // first wiring marked nothing.
+    const callableKeys = new Set(['qwen3.8-flash', 'qwen3.8-flash', 'glm-5.2', 'glm-5.2'])
+    // `rosterKeys` (the raw wire roster) contains only what upstream named.
+    const rosterKeys = new Set(['glm-5.2'])
+
+    // The WRONG set: nothing is flagged — the regression.
+    expect(applyUnreachableVerdict(mergedRows, callableKeys).every(m => m.unreachable === undefined)).toBe(true)
+    // The RIGHT set: exactly the row upstream never named is flagged.
+    const judged = applyUnreachableVerdict(mergedRows, rosterKeys)
+    expect(judged.find(m => m.id === 'qwen3.8-flash')?.unreachable).toBe(true)
+    expect(judged.find(m => m.id === 'glm-5.2')?.unreachable).toBeUndefined()
+  })
+
+  it('matches on the display name too, so a renamed config is still reachable', () => {
+    // The roster keys carry both id and name; a row joined by name is callable.
+    const rows: TraeModelInfo[] = [{ id: 'Doubao-Seed-Code', name: 'Seed-Code' }]
+    expect(applyUnreachableVerdict(rows, new Set(['seed-code']))[0]?.unreachable).toBeUndefined()
+  })
+})
+
+describe('displayedCatalog (the card read path)', () => {
+  /**
+   * This is the composition the card actually runs. It exists as a named
+   * function because the equivalent inline code in the plugin closure could not
+   * be reached by any test — the `rosterKeys`-vs-`callableKeys` bug shipped in
+   * 4.19.6 and was only found by reading a live host's JSON.
+   */
+  it('marks a Remote-only row while keeping it visible', () => {
+    const saved: TraeModelInfo[] = [
+      { id: 'qwen3.8-flash', name: 'Qwen3.8-Flash', wireFunction: 'solo_agent_remote' },
+      { id: 'glm-5.2', name: 'GLM-5.2', wireFunction: 'solo_work_remote' },
+    ]
+    // `callableKeys` includes both (merged rows); `rosterKeys` only glm-5.2.
+    const out = displayedCatalog(saved, {
+      callableKeys: new Set(['qwen3.8-flash', 'glm-5.2']),
+      rosterKeys: new Set(['glm-5.2']),
+    })
+    // Visible: the row is NOT dropped (dropDeadModels keeps it).
+    expect(out.map(m => m.id)).toEqual(['qwen3.8-flash', 'glm-5.2'])
+    // ...but flagged, because the raw roster never named it.
+    expect(out.find(m => m.id === 'qwen3.8-flash')?.unreachable).toBe(true)
+    expect(out.find(m => m.id === 'glm-5.2')?.unreachable).toBeUndefined()
+  })
+
+  it('still drops a row the merged map no longer knows', () => {
+    const saved: TraeModelInfo[] = [
+      { id: 'dead-model', name: 'Dead' },
+      { id: 'glm-5.2', name: 'GLM-5.2' },
+    ]
+    const out = displayedCatalog(saved, { callableKeys: new Set(['glm-5.2']), rosterKeys: new Set(['glm-5.2']) })
+    expect(out.map(m => m.id)).toEqual(['glm-5.2'])
+  })
+
+  it('judges nothing when discovery has produced no roster', () => {
+    const saved: TraeModelInfo[] = [{ id: 'qwen3.8-flash', name: 'Qwen3.8-Flash' }]
+    expect(displayedCatalog(saved, {})[0]?.unreachable).toBeUndefined()
   })
 })

@@ -1,5 +1,43 @@
 # Changelog
 
+## 4.19.7 (2026-12-04)
+
+### Fixes
+
+#### 请求体恒带 `session_id`，新用户推广型号不再恒报 2001（issue #111）
+
+**症状。** `minimax-m4` 出现在目录里（`solo_work_remote`、300k 上下文、multimodal），但**每一次**
+对话调用都被上游拒：`{"code":2001,"message":"missing new user promo request identity"}`。一键
+测试把它报成 `unsupported · Trae has not published its function config for this route`，
+读起来像「上游没发布、等一等就好」，实际等多久都不会自愈。
+
+**根因。** 该型号的 `display_contact_config.new_user_promo.enable` 是 `true`（倍率 0，原价 0.37，
+活动期 2026-12-03 → 12-07），上游对这类**新用户推广**型号额外要求请求体带会话身份。而
+`prepareSoloBody()` 只在 **enterprise** 分支补 `session_id`，消费网关路径从来不补。
+
+**改法。** `session_id` 从 enterprise 分支提到 `prepareSoloBody()` 的通用路径：调用方传了就用
+调用方的，否则每次生成一个新 uuid。同时更正 `src/solo.ts` 里那句被实测证伪的注释
+（「消费网关拒绝带 session_id 的请求体，会回 4001」）。
+
+**为什么现在敢对所有路由都加。** 报告者给了对照实验，我独立复跑确认：消费网关**不拒绝**
+`session_id`——`glm-5.3` / `minimax-m3` / `DeepSeek-V4-Flash-Official` / `kimi-k3` /
+`qwen3.8-max` / `minimax-m2.7` 六个型号，带与不带都正常流式应答；Trae IDE 自己也每次都带。
+`session_id` 是**必要且充分**：只加这一个字段 `minimax-m4` 就通，`chat_session_id` /
+`user_message_id` 单独加无效。
+
+**顺带修的一处误导。** `2001` 这一个 code 承载两种完全不同的情况：issue #39 的
+`no function config found for appId=…`（名册暂时为空，等一等会自愈）和本次的
+`missing new user promo request identity`（请求体缺字段，永远不会自愈）。`describeTraeFailure`
+现在按上游 message 分流，后者报「请求体缺少会话身份，不是上游故障」，不再把可修问题说成上游条件。
+
+**测试（先红后绿 + 变异验证）。** 新增 5 例：`tests/solo.spec.ts` 3 例（恒带 session_id、
+尊重调用方传入、每次不同）＋ `tests/solo-bridge.spec.ts` 2 例（两种 2001 message 分流）。实现前
+确认失败，实现后全绿；删掉 `session_id` 那一行做变异，4 条断言同时变红。
+
+**改动到的既有断言。** `tests/solo.spec.ts` 的精确 `toEqual` 改为 `toMatchObject` + 显式
+`session_id` 断言（uuid 无法钉字面量）；`tests/enterprise-provider.spec.ts` 里
+「消费路由不带 session_id」改为「消费路由也带，且每次不同」——那条断言的旧前提已被实测推翻。
+
 ## 4.19.6 (2026-12-01)
 
 ### Fixes

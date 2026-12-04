@@ -775,6 +775,89 @@ export function withChatCallableFunctions(rows: readonly TraeModelInfo[], chatFu
   })
 }
 
+/**
+ * The rows a panel should DISPLAY, given its saved snapshot and the live wire.
+ *
+ * Extracted from the plugin's `displayModels` closure so the composition is
+ * testable: the closure reads a live settings document and a mutable wire map,
+ * neither of which a unit test can drive, and the one bug that matters here
+ * (judging `unreachable` against the wrong key set) was invisible to every
+ * test until it was measured on a live host.
+ *
+ * The order is load-bearing:
+ *  1. `sanitizeCatalog` drops legacy `@1m` variants a saved catalog may carry;
+ *  2. `dropDeadModels` removes config_names the live wire no longer knows;
+ *  3. `applyUnreachableVerdict` marks what the wire never named.
+ *
+ * Steps 2 and 3 ask DIFFERENT questions and must not share a key set:
+ * `callableKeys` is built from the merged rows (Remote-only rows included),
+ * while `rosterKeys` is the raw `get_detail_param` roster. Feeding the former
+ * to step 3 marks nothing — see {@link applyUnreachableVerdict}.
+ *
+ * @param saved - the panel's saved snapshot (`lastCatalog`, or the legacy
+ *        `models` field).
+ * @param options.callableKeys - the wire's merged-row id/name set, for step 2.
+ * @param options.rosterKeys - the raw wire roster's id/name set, for step 3.
+ *        `undefined` when discovery has not produced a roster.
+ */
+export function displayedCatalog(
+  saved: readonly TraeModelInfo[],
+  options: {
+    callableKeys?: ReadonlySet<string>
+    rosterKeys?: ReadonlySet<string>
+  } = {},
+): TraeModelInfo[] {
+  const sanitized = sanitizeCatalog(saved)
+  const alive = options.callableKeys === undefined
+    ? sanitized
+    : sanitized.filter(model =>
+      options.callableKeys?.has(model.id.trim().toLowerCase()) === true
+      || options.callableKeys?.has(model.name.trim().toLowerCase()) === true)
+  return applyUnreachableVerdict(alive, options.rosterKeys)
+}
+
+/**
+ * Re-derive the "no chat channel accepts this" verdict from the LIVE wire map.
+ *
+ * WHY THIS IS NOT LEFT TO THE MERGE. {@link mergeTraeModelSources} sets
+ * `unreachable` correctly, but its output only reaches the card after the user
+ * saves a refresh. The card reads `lastCatalog` — a SAVED snapshot — so an
+ * account whose snapshot predates this field renders every row without the
+ * label, and the fix looks broken on exactly the accounts that reported the
+ * problem. Measured 2026-12-02 on the maintainer's own machine: the saved
+ * `qwen3.8-flash` row carried no `unreachable` field at all.
+ *
+ * WHY THE MARK IS ALSO CLEARED. Trae has opened models up before
+ * (`glm-5.3-flash`, `deepseek-v4.1-flash`), and a mark frozen into a save must
+ * not outlive the condition that produced it. The live map is the authority in
+ * both directions.
+ *
+ * `callableKeys` is the wire's own set of every id AND display name a chat
+ * function lists (see `wireTargetsOf`). `undefined` means discovery never
+ * produced a roster — a restricted network, a failed read — and then NO row is
+ * judged: marking everything unreachable on an unread roster would be a false
+ * accusation against models that work.
+ *
+ * @param rows - catalog rows as read from a saved snapshot or the live merge.
+ * @param callableKeys - the live wire's callable id/name set, lower-cased, or
+ *        `undefined` when the wire map is not authoritative.
+ * @returns rows with `unreachable` set or cleared; other fields untouched.
+ */
+export function applyUnreachableVerdict(
+  rows: readonly TraeModelInfo[],
+  callableKeys: ReadonlySet<string> | undefined,
+): TraeModelInfo[] {
+  if (callableKeys === undefined) return [...rows]
+  return rows.map(model => {
+    const named = callableKeys.has(model.id.trim().toLowerCase())
+      || callableKeys.has(model.name.trim().toLowerCase())
+    if (!named) return { ...model, unreachable: true }
+    if (model.unreachable === undefined) return model
+    const { unreachable: _stale, ...reachable } = model
+    return reachable
+  })
+}
+
 /** Local DSH context budget per model; a value may only select an advertised window. */
 export type TraeContextBudget = number
 

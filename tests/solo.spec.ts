@@ -31,7 +31,10 @@ describe('Trae SOLO protocol', () => {
       response_format: { type: 'json_object' },
       user: 'session',
     })))
-    expect(prepared).toEqual({
+    // `session_id` is a per-call uuid (issue #111), so it is asserted
+    // separately rather than pinned to a literal: everything ELSE must be an
+    // exact match, which is what this test exists to prove.
+    expect(prepared).toMatchObject({
       messages: [
         { role: 'system', content: [{ type: 'text', text: 'title' }] },
         { role: 'user', content: [{ type: 'text', text: 'name it' }] },
@@ -41,6 +44,9 @@ describe('Trae SOLO protocol', () => {
       function: 'solo_work_lite',
       stream: true,
     })
+    expect(typeof prepared.session_id).toBe('string')
+    // No undeclared OpenAI parameter leaked in.
+    expect(Object.keys(prepared).sort()).toEqual(['config_name', 'function', 'messages', 'model', 'session_id', 'stream'])
   })
 
   it('keeps image content arrays unchanged while filtering the envelope', () => {
@@ -468,5 +474,43 @@ describe('multi-function directory union (glm-5.3 regression, issue #7)', () => 
     const generic = await failing.fetchModels().then(() => null, (e: unknown) => e)
     expect(generic).not.toBeInstanceOf(TraeEmptySoloDirectory)
     expect((generic as Error).message).toContain('contained no models')
+  })
+})
+
+describe('prepareSoloBody session_id (issue #111)', () => {
+  /**
+   * `minimax-m4` is a NEW-USER PROMO model (`display_contact_config.new_user_promo
+   * .enable: true`, `consumption_rate 0`). Upstream refuses it with
+   * `{"code":2001,"message":"missing new user promo request identity"}` unless
+   * the body carries `session_id` — every function, every retry, forever.
+   *
+   * Verified 2026-12-04 against the live CN consumer gateway: adding
+   * `session_id` is both necessary and sufficient, and it is HARMLESS for
+   * ordinary models (glm-5.3 / minimax-m3 / DeepSeek-V4-Flash-Official /
+   * kimi-k3 / qwen3.8-max / minimax-m2.7 all answered OK with and without it).
+   * That last point is what retires the old comment claiming the consumer
+   * gateway rejects a body carrying one.
+   */
+  it('always stamps a session_id, so promo models are not refused', () => {
+    const prepared = JSON.parse(prepareSoloBody(JSON.stringify({
+      model: 'minimax-m4', messages: [{ role: 'user', content: 'ping' }],
+    })))
+    expect(typeof prepared.session_id).toBe('string')
+    expect(prepared.session_id.length).toBeGreaterThan(0)
+  })
+
+  it('honours a caller-supplied session_id instead of replacing it', () => {
+    // The bridge may already carry one (a caller reusing a conversation id);
+    // a fresh uuid per call would defeat that.
+    const prepared = JSON.parse(prepareSoloBody(JSON.stringify({
+      model: 'glm-5.2', messages: [], session_id: 'caller-supplied-id',
+    })))
+    expect(prepared.session_id).toBe('caller-supplied-id')
+  })
+
+  it('mints a DIFFERENT id per call, so two requests are not correlated', () => {
+    const a = JSON.parse(prepareSoloBody(JSON.stringify({ model: 'glm-5.2', messages: [] })))
+    const b = JSON.parse(prepareSoloBody(JSON.stringify({ model: 'glm-5.2', messages: [] })))
+    expect(a.session_id).not.toBe(b.session_id)
   })
 })

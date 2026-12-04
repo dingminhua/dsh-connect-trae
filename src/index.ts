@@ -44,7 +44,7 @@ import type { TraeAdapter } from './adapter.ts'
 import { isTraeAccountId, traeAccountId, TraeCredentialStore, type TraeCredential } from './auth.ts'
 import { piAiRuntimeInfo } from './pi-ai-runtime.ts'
 import type { TraeActivityDiscount } from './promo.ts'
-import { applyImageSelection, deriveCatalog, discoveredCatalog, FALLBACK_CONTEXT_WINDOW, FALLBACK_TRAE_MODELS, fallbackModelsFor, mergeTraeModelSources, sanitizeCatalog, servedContextWindow, TraeCatalog, traeInputModalities, traeModelDisplayName, withChatCallableFunctions, type TraeModelInfo } from './catalog.ts'
+import { applyImageSelection, applyUnreachableVerdict, deriveCatalog, discoveredCatalog, displayedCatalog, FALLBACK_CONTEXT_WINDOW, FALLBACK_TRAE_MODELS, fallbackModelsFor, mergeTraeModelSources, sanitizeCatalog, servedContextWindow, TraeCatalog, traeInputModalities, traeModelDisplayName, withChatCallableFunctions, type TraeModelInfo } from './catalog.ts'
 import { refreshTraeCredential, type TraeRefreshDevice } from './refresh.ts'
 import { checkinDeviceIdOf, checkinRetryDeviceIdOf, readTraeIdentity, resolveTraeIdentity, type TraeIdentity } from './identity.ts'
 import { traeStorageCandidates, type TraeEdition } from './paths.ts'
@@ -118,7 +118,7 @@ export {
   type TraeRegion,
   type TraeRegionGateways,
 } from './region.ts'
-export { applyContextBudgets, applyImageSelection, deriveCatalog, discoveredCatalog, FALLBACK_CONTEXT_WINDOW, FALLBACK_TRAE_MODELS, FALLBACK_TRAE_MODELS_AI, fallbackModelsFor, isPromotableWireModel, mergeTraeModelSources, sanitizeCatalog, servedContextWindow, TraeCatalog, traeInputModalities, traeModelDisplayName, withChatCallableFunctions, type TraeContextBudget, type TraeInputModality, type TraeModelInfo, type TraeWireModel } from './catalog.ts'
+export { applyContextBudgets, applyImageSelection, applyUnreachableVerdict, deriveCatalog, discoveredCatalog, FALLBACK_CONTEXT_WINDOW, FALLBACK_TRAE_MODELS, FALLBACK_TRAE_MODELS_AI, fallbackModelsFor, isPromotableWireModel, mergeTraeModelSources, sanitizeCatalog, servedContextWindow, TraeCatalog, traeInputModalities, traeModelDisplayName, withChatCallableFunctions, type TraeContextBudget, type TraeInputModality, type TraeModelInfo, type TraeWireModel } from './catalog.ts'
 export { decryptTraeStorageValue, parseTraeAuthValue, parseTraeStorageDocument } from './decrypt.ts'
 export { identityHeaders, pickTraeStorageIdentity, readTraeCliIdentity, readTraeIdentity, resolveTraeIdentity, type TraeIdentity } from './identity.ts'
 export { parseObservedModelConfig, type TraeObservedModelConfig } from './model-config.ts'
@@ -858,6 +858,19 @@ export function apply(ctx: Context, config: Config): void {
   const wireState = {} as Record<TraePanel, {
     callableKeys: Set<string>
     /**
+     * Every id and display name the LIVE WIRE ROSTER (`get_detail_param`) named,
+     * across the region's chat functions — the honest answer to "does upstream
+     * publish a config_name this row can be called by".
+     *
+     * DELIBERATELY NOT `callableKeys`. That set is built from the MERGED rows,
+     * so it contains Remote-only rows too (a model the directory advertises and
+     * the wire never names). Judging `unreachable` against it would therefore
+     * mark nothing at all — measured 2026-12-02: `qwen3.8-flash` was in
+     * `callableKeys` precisely because it is a merged row, so the label never
+     * appeared even though no chat function lists it.
+     */
+    rosterKeys: Set<string>
+    /**
      * Whether discovery has actually produced a directory this run. Only a
      * completed merge may filter anything: an empty `callableKeys` means "no
      * wire answer yet" (no credentials, startup discovery failed or still in
@@ -868,7 +881,7 @@ export function apply(ctx: Context, config: Config): void {
     byName: Map<string, TraeWireTarget>
   }>
   for (const panel of TRAE_PANELS) {
-    wireState[panel] = { callableKeys: new Set(), resolved: false, byId: new Map(), byName: new Map() }
+    wireState[panel] = { callableKeys: new Set(), rosterKeys: new Set(), resolved: false, byId: new Map(), byName: new Map() }
   }
   /**
    * Warm the wire map before anything spends quota.
@@ -934,11 +947,27 @@ export function apply(ctx: Context, config: Config): void {
   }
   // What the plugin card displays: the region's last-refreshed raw directory,
   // so the user re-reads the current Trae catalog rather than a stale snapshot.
+  //
+  // `applyUnreachableVerdict` runs on the way OUT because `lastCatalog` is a
+  // SAVED snapshot: an account whose save predates 4.19.6 carries no
+  // `unreachable` field on any row, so the label would never appear until the
+  // user happened to refresh — the fix would look broken on exactly the
+  // accounts that reported it (measured 2026-12-02). The live wire map decides
+  // in both directions, so a model Trae later opens up loses a stale mark too.
+  // A fallback row is never judged: it was never discovered, so the wire has no
+  // opinion about it.
   const displayModels = (value: Config, panel: TraePanel): readonly TraeModelInfo[] => {
     const state = regionStateOf(value, panel)
-    return state.lastCatalog?.length ? dropDeadModels(sanitizeCatalog(state.lastCatalog), panel)
-      : panel === 'cn' && value.models?.length ? dropDeadModels(sanitizeCatalog(value.models), panel)
-        : fallbackModelsFor(regionOfPanel(panel))
+    const wire = wireState[panel]
+    const keys = {
+      // Step 2's key set is the MERGED rows (`dropDeadModels` semantics);
+      // step 3's is the RAW ROSTER. They are different questions and must not
+      // share one set — see `displayedCatalog`.
+      ...wire.resolved ? { callableKeys: wire.callableKeys, rosterKeys: wire.rosterKeys } : {},
+    }
+    if (state.lastCatalog?.length) return displayedCatalog(state.lastCatalog, keys)
+    if (panel === 'cn' && value.models?.length) return displayedCatalog(value.models, keys)
+    return fallbackModelsFor(regionOfPanel(panel))
   }
   /**
    * Legacy migration for the pre-split single `accountId`: its region is
@@ -1464,6 +1493,16 @@ export function apply(ctx: Context, config: Config): void {
         for (const model of visible) {
           wire.callableKeys.add(model.id.trim().toLowerCase())
           wire.callableKeys.add(model.name.trim().toLowerCase())
+        }
+        // `unreachable` is judged against the RAW WIRE ROSTER, not the merged
+        // rows above: the merged list contains Remote-only rows, so using it
+        // here would find every row "callable" and mark nothing (measured
+        // 2026-12-02). A row in the roster is one upstream has a `config_name`
+        // for; a row only the directory lists answers 4001 on every function.
+        wire.rosterKeys.clear()
+        for (const entry of wireModels) {
+          wire.rosterKeys.add(entry.id.trim().toLowerCase())
+          wire.rosterKeys.add(entry.name.trim().toLowerCase())
         }
         // Mark the wire map authoritative only once a merge produced rows. A
         // live Trae account that reports only part of the catalog (or an

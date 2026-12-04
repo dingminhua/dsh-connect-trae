@@ -123,6 +123,24 @@ export function prepareSoloBody(source: string, defaultModel = 'glm-5.2', functi
       ? input['function']
       : (functionName ?? TRAE_SOLO_FUNCTION),
     stream: true,
+    // A per-call correlation id, stamped for EVERY route (issue #111).
+    //
+    // It used to live only in the enterprise branch, behind a comment claiming
+    // "the consumer gateway rejects a body that carries one (`4001`)". Measured
+    // 2026-12-04 on the live CN consumer gateway: that is not true. Six ordinary
+    // models (glm-5.3, minimax-m3, DeepSeek-V4-Flash-Official, kimi-k3,
+    // qwen3.8-max, minimax-m2.7) all answer OK with and without it — and the
+    // Trae IDE itself sends one on every call.
+    //
+    // What DOES break without it is a NEW-USER PROMO model: `minimax-m4` ships
+    // `display_contact_config.new_user_promo.enable: true` with a zero
+    // consumption rate, and upstream refuses every call with
+    // `{"code":2001,"message":"missing new user promo request identity"}` —
+    // on every function, and it never self-heals. One field is the whole fix.
+    // A caller-supplied id wins, so a caller reusing a conversation keeps it.
+    session_id: typeof input['session_id'] === 'string' && input['session_id'].trim() !== ''
+      ? input['session_id']
+      : randomUUID(),
     ...Array.isArray(input['tools']) ? { tools: input['tools'] } : {},
     ...typeof input['reasoning_effort'] === 'string' ? { reasoning_effort: input['reasoning_effort'] } : {},
   }
@@ -468,9 +486,13 @@ export class TraeSoloUpstreamClient {
       }
     }
     if (this.options.route === 'enterprise') {
-      // The tenant gateway requires a per-call correlation id; the consumer
-      // gateway rejects a body that carries one (`4001`), so this stays inside
-      // the enterprise branch rather than being stamped for everyone.
+      // Kept as a backstop only: `prepareSoloBody` now stamps `session_id` for
+      // EVERY route (issue #111), so this branch should never have anything to
+      // do. The comment that used to justify keeping it here claimed "the
+      // consumer gateway rejects a body that carries one (`4001`)" — measured
+      // 2026-12-04 on the live CN consumer gateway, that is false: six ordinary
+      // models answered OK with and without it, and the Trae IDE itself sends
+      // one on every call.
       try {
         const parsed = JSON.parse(prepared) as Record<string, unknown>
         if (parsed['session_id'] === undefined) parsed['session_id'] = randomUUID()

@@ -117,11 +117,20 @@ describe('enterprise route wire shape', () => {
     expect(calls[0]!.body['session_id']).not.toBe(calls[1]!.body['session_id'])
   })
 
-  it('keeps the consumer route on the consumer gateway with no session_id', async () => {
+  it('keeps the consumer route on the consumer gateway, and stamps session_id there too', async () => {
+    // The route separation is what this test exists for. The `session_id`
+    // assertion is the part issue #111 changed: it used to assert ABSENCE on
+    // the consumer route, because a comment claimed that gateway rejects a body
+    // carrying one. Measured 2026-12-04 on the live CN consumer gateway, that
+    // is false — six ordinary models answered OK with and without it, and a
+    // new-user promo model (minimax-m4) REQUIRES it. So the id is now stamped
+    // for every route, and what must hold is that it is fresh per call.
     const { client, calls } = recordingClient('solo')
     await client.chatStream(ASK)
+    await client.chatStream(ASK)
     expect(new URL(calls[0]!.url).host).not.toBe(new URL(TRAE_ENTERPRISE_HOST).host)
-    expect(calls[0]!.body).not.toHaveProperty('session_id')
+    expect(typeof calls[0]!.body['session_id']).toBe('string')
+    expect(calls[0]!.body['session_id']).not.toBe(calls[1]!.body['session_id'])
   })
 
   it('reads the ROSTER from the route it is pinned to', async () => {

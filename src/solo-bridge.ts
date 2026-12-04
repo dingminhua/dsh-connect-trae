@@ -100,11 +100,28 @@ function traeErrorPlan(extra: unknown): number | undefined {
   return typeof plan === 'number' ? plan : undefined
 }
 
+/**
+ * `2001` covers two unrelated conditions, so its hint is chosen by the
+ * upstream's own wording (issue #111).
+ *
+ *  - `missing new user promo request identity` — a NEW-USER PROMO model needs
+ *    `session_id` in the body. Deterministic: the same call fails forever, and
+ *    the fix is in the request, not in waiting. `prepareSoloBody` now always
+ *    stamps one, so this text should not be reachable in practice — it is kept
+ *    so an older build's message is not misread as "upstream condition".
+ *  - anything else (issue #39's `no function config found for appId=…`) — the
+ *    roster came back empty and self-resolved later. Genuinely transient.
+ */
+const PROMO_IDENTITY_HINT = 'Trae refused a new-user promo model because the request carried no session identity (a request-body problem, not an upstream outage)'
+
 /** A readable message for an in-stream Trae failure, with its code preserved. */
 export function describeTraeFailure(failure: TraeFailure): string {
   const plan = traeErrorPlan(failure.extra)
+  const hint = failure.code === 2001 && /promo request identity/i.test(failure.message)
+    ? PROMO_IDENTITY_HINT
+    : failure.code === undefined ? 'Trae refused the request' : TRAE_ERROR_HINTS[failure.code] ?? 'Trae refused the request'
   const parts = [
-    failure.code === undefined ? 'Trae refused the request' : TRAE_ERROR_HINTS[failure.code] ?? 'Trae refused the request',
+    hint,
     ...plan === undefined ? [] : [`plan ${plan}`],
     ...failure.code === undefined ? [] : [`Trae code ${failure.code}`],
   ]
