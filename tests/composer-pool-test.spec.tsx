@@ -315,7 +315,11 @@ describe('the pool test button in the panel header', () => {
     await openPanel(container)
 
     fireEvent.click(testButton() as HTMLButtonElement)
-    await waitFor(() => { expect(screen.getByText(/composer\.testFailed/)).toBeTruthy() })
+    // The message the throw composed (`row.poolLogGeneric`) is now what the
+    // panel shows: the catch no longer replaces every failure with the fixed
+    // `composer.testFailed`, so "the route answered nothing usable" survives
+    // instead of being flattened into "Could not test the pool".
+    await waitFor(() => { expect(screen.getByText(/row\.poolLogGeneric/)).toBeTruthy() })
     expect(screen.queryByText(/composer\.testDone/)).toBeNull()
   })
 
@@ -448,5 +452,56 @@ describe('the new copy exists in both dictionaries', () => {
     // The done line carries both counts, so "1 of 2 answered" is sayable.
     expect(zh['composer.testDone']).toContain('{ok}')
     expect(zh['composer.testDone']).toContain('{total}')
+  })
+})
+
+/**
+ * A REFUSED pool test must say WHY.
+ *
+ * The composer's popover drives the same `POST …/pool?action=test` route as the
+ * card, and was the one caller that never checked `response.ok`. A refusal
+ * answers plain JSON, so the NDJSON reader yielded zero lines and the catch
+ * reported only `composer.testFailed` ("Could not test the pool") — the route's
+ * own reason thrown away. Observed live: the card showed the 409's reason after
+ * the previous fix while this surface still said nothing useful.
+ */
+describe('a refused pool test in the composer', () => {
+  it('shows the translated reason instead of the generic failure', async () => {
+    // Bypass `stubRoutes`: its pool branch always writes NDJSON, and the whole
+    // point here is a NON-NDJSON refusal body.
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.includes('/account-credits')) {
+        return new Response(JSON.stringify({ accounts: [{ id: 'account-1', accountName: 'Account 1', selected: true, generalAvailable: 100 }] }), { status: 200 })
+      }
+      if (url.startsWith(TRAE_POOL_PATH)) {
+        return new Response(
+          JSON.stringify({ action: 'test', reason: 'no-target-model', error: 'no free model is available to test against' }),
+          { status: 409, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      // The test button only renders when the usage document carries a pool.
+      return new Response(JSON.stringify({
+        status: 'signed-in',
+        accountId: 'account-1',
+        accountName: 'Account 1',
+        tokenExpiresAtMs: Date.now() + 3_600_000,
+        region: 'cn',
+        accounts: [],
+        models: [],
+        enabledModelIds: [],
+        credits: { total: 7500, consumed: 0, available: 4503, workAvailable: 0, generalAvailable: 100, accounts: [] },
+        pool: poolDocument(),
+      }), { status: 200 })
+    })
+
+    const { container } = render(<ComposerPoints t={t} provider="trae" region="cn" />)
+    await openPanel(container)
+    fireEvent.click(testButton() as HTMLButtonElement)
+
+    // The translated 409 text names the cause…
+    await waitFor(() => { expect(screen.getByText(/row\.poolErrNoFreeModel/u)).toBeTruthy() })
+    // …and the generic line is NOT what the user reads.
+    expect(screen.queryByText(/composer\.testFailed/u)).toBeNull()
   })
 })

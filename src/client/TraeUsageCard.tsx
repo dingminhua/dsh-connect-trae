@@ -48,6 +48,7 @@ import type { TraePoolRowDetail } from './AccountPool.tsx'
 import { dotStyle, formatDateTime, formatNumber, refreshTokenWarning } from './display.ts'
 import { planVerdict as payVerdict } from './plan-text.ts'
 import { setSidebarPanelWanted, sidebarPanelEnabledOf } from './panel-switch.ts'
+import { resolveRequestUrl } from './request-url.ts'
 import { busyNotice, checkinTimeoutMs, errorNotice, timeoutNotice, type ClaimNotice } from './checkin-error.ts'
 import type { TraeSettingsKey } from './locales.ts'
 
@@ -832,7 +833,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
     signal?: AbortSignal,
   ): Promise<TraeWebUsage | undefined> => {
     try {
-      const response = await fetch(withTraeRegion(TRAE_USAGE_PATH, region), {
+      const response = await fetch(resolveRequestUrl(withTraeRegion(TRAE_USAGE_PATH, region)), {
         headers: { accept: 'application/json' },
         credentials: 'same-origin',
         ...signal === undefined ? {} : { signal },
@@ -879,7 +880,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
     signal?: AbortSignal,
   ): Promise<void> => {
     try {
-      const response = await fetch(withTraeRegionFastDetail(TRAE_USAGE_PATH, region), {
+      const response = await fetch(resolveRequestUrl(withTraeRegionFastDetail(TRAE_USAGE_PATH, region)), {
         headers: { accept: 'application/json' },
         credentials: 'same-origin',
         ...signal === undefined ? {} : { signal },
@@ -970,7 +971,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
     setBusy(true)
     setWriteError(undefined)
     try {
-      const response = await fetch(withTraeRegion(TRAE_ACCOUNTS_REFRESH_PATH, activeRegion), {
+      const response = await fetch(resolveRequestUrl(withTraeRegion(TRAE_ACCOUNTS_REFRESH_PATH, activeRegion)), {
         method: 'POST', headers: { accept: 'application/json' }, credentials: 'same-origin',
       })
       const body = await response.json().catch(() => undefined) as { accounts?: { id: string, selected: boolean, accountName?: string }[] } | undefined
@@ -1071,7 +1072,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
   const loadAccountStatus = async (accountId: string, region: TraePanel = activeRegion): Promise<TraeWebAccountState | undefined> => {
     try {
       const url = `${withTraeRegion(TRAE_ACCOUNT_STATUS_PATH, region)}&accountId=${encodeURIComponent(accountId)}`
-      const response = await fetch(url, { headers: { accept: 'application/json' }, credentials: 'same-origin' })
+      const response = await fetch(resolveRequestUrl(url), { headers: { accept: 'application/json' }, credentials: 'same-origin' })
       const body = await response.json().catch(() => ({})) as (TraeWebAccountState & { error?: string })
       if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
       if (mounted.current) {
@@ -1146,7 +1147,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
     const controller = new AbortController()
     const timer = setTimeout(() => { controller.abort() }, checkinTimeoutMs())
     try {
-      const response = await fetch(withTraeRegion(TRAE_CHECKIN_PATH, activeRegion), {
+      const response = await fetch(resolveRequestUrl(withTraeRegion(TRAE_CHECKIN_PATH, activeRegion)), {
         method: 'POST',
         headers: { accept: 'application/json', 'content-type': 'application/json' },
         credentials: 'same-origin',
@@ -1265,7 +1266,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
     try {
       for (const [index, id] of ids.entries()) {
         if (!mounted.current) return
-        const response = await fetch(withTraeRegion(TRAE_MODELS_TEST_PATH, activeRegion), {
+        const response = await fetch(resolveRequestUrl(withTraeRegion(TRAE_MODELS_TEST_PATH, activeRegion)), {
           method: 'POST',
           headers: { accept: 'application/json', 'content-type': 'application/json' },
           credentials: 'same-origin',
@@ -1325,7 +1326,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
   const refreshModels = async (): Promise<void> => {
     setBusy(true)
     try {
-      const response = await fetch(withTraeRegion(TRAE_MODELS_REFRESH_PATH, activeRegion), {
+      const response = await fetch(resolveRequestUrl(withTraeRegion(TRAE_MODELS_REFRESH_PATH, activeRegion)), {
         method: 'POST',
         headers: { accept: 'application/json' },
         credentials: 'same-origin',

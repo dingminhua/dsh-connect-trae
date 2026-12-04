@@ -491,6 +491,8 @@ export const en = {
   'row.poolErrNoFreeModel': 'No free model is available in this region. Refresh the catalog or select a test model manually before retrying.',
   'row.poolErrConflict': 'the pool refused the request',
   'row.poolErrGeneric': 'pool request failed (HTTP {status})',
+  'row.poolErrFailed': 'the pool test failed: {message}',
+  'row.poolErrRouteMissing': 'This route is not registered on the running Host, so it answered at the HTTP layer instead of the plugin. Restart DSH — checking the plugin version will not help, the route exists in the installed build.',
   // Card-only copy.
   'row.poolSettingsHint': 'These are preferences: they take effect when you save (same as the model list). Test results are written automatically and are not affected by this button.',
   // Activity-log copy for the card's own verbs.
@@ -967,6 +969,8 @@ export const zh: Record<TraeSettingsKey, string> = {
   'row.poolErrNoFreeModel': '当前区域没有可用的免费模型，请刷新目录，或手动选择测试模型后再试。',
   'row.poolErrConflict': '账号池拒绝了该请求',
   'row.poolErrGeneric': '账号池请求失败（HTTP {status}）',
+  'row.poolErrFailed': '账号池测速失败：{message}',
+  'row.poolErrRouteMissing': '当前运行的 Host 没有注册这条路由，应答来自 HTTP 层而不是插件。请重启 DSH —— 检查插件版本没有用，这个路由在已安装的版本里是有的。',
   'row.poolSettingsHint': '修改账号池设置后，请点击保存。插件会单独保存测试结果。',
   'row.poolLogSaved': '账号池设置已保存。',
   'row.poolLogSaveFailed': '无法保存账号池设置。',

@@ -1254,3 +1254,85 @@ describe('daily automatic check-in preference', () => {
     expect(saved.memberAccountIds).toEqual(['acc-a'])
   })
 })
+
+/**
+ * A REFUSED test request must say WHY, not "the pool answered nothing usable".
+ *
+ * The two `test` call sites were the only fetches in `AccountPool.tsx` that did
+ * not check `response.ok`. A refusal (409 no-target-model, 403, 503) answers a
+ * plain JSON body; feeding it to the NDJSON reader yielded zero lines, so the
+ * caller threw `row.poolLogGeneric` and the reason the route had just given was
+ * thrown away. Observed on a real install: the per-account button logged
+ * "批量操作失败：账号池未返回可用的结果" for a 409 whose body plainly said
+ * `no free model is available to test against`.
+ */
+describe('a refused pool test', () => {
+  it('reports the route\'s reason for a single-account test instead of a generic failure', async () => {
+    const { scope } = makeScope(pooledInitial({ enabled: true, memberAccountIds: ['acc-a'] }))
+    renderPool(basePool(), scope)
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(
+        JSON.stringify({ action: 'test', reason: 'no-target-model', error: 'no free model is available to test against' }),
+        { status: 409, headers: { 'content-type': 'application/json' } },
+      )))
+
+    fireEvent.click(within(poolRow('AccA')).getByRole('button', { name: 'row.poolRowTest' }))
+
+    // The translated 409 text names the actual cause…
+    await waitFor(() => {
+      expect(screen.getByText(/row\.poolErrNoFreeModel/u)).toBeTruthy()
+    })
+    // …and the generic "nothing usable" line must NOT be what the user reads.
+    expect(screen.queryByText(/row\.poolLogGeneric/u)).toBeNull()
+  })
+
+  it('reports the route\'s reason for a batch too', async () => {
+    const { scope } = makeScope(pooledInitial({ enabled: true, memberAccountIds: ['acc-a'] }))
+    renderPool(basePool(), scope)
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(
+        JSON.stringify({ action: 'test', reason: 'no-target-model', error: 'no free model is available to test against' }),
+        { status: 409, headers: { 'content-type': 'application/json' } },
+      )))
+
+    fireEvent.click(within(poolSection()).getByRole('button', { name: 'row.poolTestAll' }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/row\.poolErrNoFreeModel/u)).toBeTruthy()
+    })
+    expect(screen.queryByText(/row\.poolLogGeneric/u)).toBeNull()
+  })
+})
+
+/**
+ * When the panel offers NO testable model, the per-row Test button must be
+ * disabled, exactly like the batch button next to it.
+ *
+ * The batch button already carried `pool.targetModelSource === 'none'`; the row
+ * button only checked `busy`/`writable`. On a panel whose catalog has no free
+ * model (the CN catalog has none as of 2026-12-04 — the cheapest is 0.06), the
+ * row button stayed enabled and every click was a guaranteed 409. A control
+ * whose only outcome is a failure should not be clickable.
+ */
+describe('the per-row test button when no model is testable', () => {
+  it('is disabled, and says why, when the panel has no free model', async () => {
+    const { scope } = makeScope(pooledInitial({ enabled: true, memberAccountIds: ['acc-a'] }))
+    // `targetModelSource: 'none'` is what the Host reports for a catalog with
+    // no `creditMultiplier === 0` entry.
+    renderPool({ ...basePool(), targetModelSource: 'none' }, scope)
+
+    const button = within(poolRow('AccA')).getByRole('button', { name: 'row.poolRowTest' }) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    // The reason must be reachable, not just implied by a dead button.
+    expect(button.getAttribute('title')).toBe('row.poolTargetNoneHint')
+  })
+
+  it('stays enabled when a target model IS available', async () => {
+    // The guard must not be over-broad: with a resolved model the button works.
+    const { scope } = makeScope(pooledInitial({ enabled: true, memberAccountIds: ['acc-a'] }))
+    renderPool({ ...basePool(), targetModelSource: 'free', targetModelId: 'free-1' }, scope)
+
+    const button = within(poolRow('AccA')).getByRole('button', { name: 'row.poolRowTest' }) as HTMLButtonElement
+    expect(button.disabled).toBe(false)
+  })
+})

@@ -31,8 +31,10 @@ import type {
   TraeWebPoolOutcome,
   TraeWebPoolDeleteAnswer,
 } from '../status-paths.ts'
+import { poolFailureOf, poolFailureText, type PoolFailureInput } from './pool-failure.ts'
 import { writeSettingsField } from './TraeUsageCard.tsx'
 import { POOL_TEST_TIMEOUT_MS, applyTestLine, outcomeLabel, testLinesOf } from './pool-test.ts'
+import { resolveRequestUrl } from './request-url.ts'
 import type { TraeSettingsKey } from './locales.ts'
 
 /**
@@ -219,23 +221,6 @@ function servingAccount(pool: TraeWebPool): TraeWebPoolAccount | undefined {
  * TEXT (never crash). `origin-not-trusted`/`pool-unavailable` carry no body, so
  * they get a dedicated copy line keyed off the status.
  */
-function renderRouteError(t: T, status: number, body: { reason?: unknown } | undefined): string {
-  if (status === 403 && body?.reason === 'origin-not-trusted') return t('row.poolErrOrigin')
-  if (status === 503) return t('row.poolErrUnavailable')
-  if (status === 405) return t('row.poolErrMethod')
-  if (status === 400) return t('row.poolErrBadRequest')
-  if (status === 409) {
-    switch (body?.reason) {
-      case 'no-members': return t('row.poolErrNoMembers')
-      case 'no-live-members': return t('row.poolErrNoLiveMembers')
-      case 'target-model-stale': return t('row.poolErrTargetStale')
-      case 'no-free-model': return t('row.poolErrNoFreeModel')
-      default: return t('row.poolErrConflict')
-    }
-  }
-  return t('row.poolErrGeneric', { status: String(status) })
-}
-
 /** Whether one row is a saved member (dictates the in-pool tag / ghost badge). */
 
 export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, onRefresh, tools, topActions, details, claims, onClaim, deviceClaimed = false, onBind, bindingBusy }: AccountPoolProps): ReactElement | null {
@@ -449,7 +434,13 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
     const controller = new AbortController()
     const timer = setTimeout(() => { controller.abort() }, POOL_TEST_TIMEOUT_MS)
     try {
-      const response = await fetch(withTraePoolAction(panel, 'test'), { method: 'POST', signal: controller.signal })
+      const response = await fetch(resolveRequestUrl(withTraePoolAction(panel, 'test')), { method: 'POST', signal: controller.signal })
+      // Checked BEFORE the stream is read. A refusal (409 no-target-model, 403,
+      // 503) carries a plain JSON body, and feeding that to the NDJSON reader
+      // yielded zero lines — which the caller then reported as "the pool
+      // answered nothing usable", discarding the reason the route had just
+      // given. Every sibling request in this file already does this.
+      if (!response.ok) throw new Error(await poolFailureOf(t, response))
       const seen = new Set<string>()
       let sawAny = false
       // Streamed, so each finished account lands while the rest still run.
@@ -493,7 +484,9 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
     const controller = new AbortController()
     const timer = setTimeout(() => { controller.abort() }, POOL_TEST_TIMEOUT_MS)
     try {
-      const response = await fetch(withTraePoolAccount(panel, 'test', account.accountId), { method: 'POST', signal: controller.signal })
+      const response = await fetch(resolveRequestUrl(withTraePoolAccount(panel, 'test', account.accountId)), { method: 'POST', signal: controller.signal })
+      // Same reason as the batch above: a 409/403/503 body is JSON, not NDJSON.
+      if (!response.ok) throw new Error(await poolFailureOf(t, response))
       let sawAny = false
       const logged = new Set<string>()
       for await (const line of testLinesOf(response)) {
@@ -582,9 +575,9 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
     setDeletingIds(prev => new Set(prev).add(account.accountId))
     setDeleteHint(undefined)
     try {
-      const response = await fetch(withTraePoolAccount(panel, 'delete', account.accountId), { method: 'POST' })
+      const response = await fetch(resolveRequestUrl(withTraePoolAccount(panel, 'delete', account.accountId)), { method: 'POST' })
       const body = await response.json() as (TraeWebPoolDeleteAnswer & { reason?: string }) | undefined
-      if (!response.ok) throw new Error(renderRouteError(t, response.status, body))
+      if (!response.ok) throw new Error(await poolFailureOf(t, response))
       const blocked = body?.blockedApps ?? []
       if (blocked.length > 0 && body?.deleted !== true) {
         // Nothing was changed that a refresh could show; a running app owns the
@@ -852,13 +845,18 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
               checked={selected.has(account.accountId)}
               poolEnabled={pool.enabled === true}
               poolModelId={pool.targetModelId ?? ''}
+              noTargetModel={pool.targetModelSource === 'none'}
               detail={details?.[account.accountId]}
               claim={claims?.[account.accountId]}
               onClaim={onClaim}
               onToggle={() => { toggleMember(account.accountId) }}
               onTest={() => { void runSingleTest(account) }}
               t={t}
-              disabled={busy !== undefined || !writable}
+              // `targetModelSource === 'none'` matters here for the same reason
+              // the batch button checks it: a panel with no testable model makes
+              // every click a guaranteed 409. Leaving the row button enabled
+              // offered a control whose only outcome was that refusal.
+              disabled={busy !== undefined || !writable || pool.targetModelSource === 'none'}
               deleting={deletingIds.has(account.accountId)}
               onDelete={() => { void deleteAccount(account) }}
               canDelete={pool.deleteSupported === true}
@@ -1120,6 +1118,12 @@ interface MemberRowProps {
    * probe cell only reprints a model name when it differs from that choice.
    */
   poolModelId: string
+  /**
+   * The panel has no model a test could probe with (`targetModelSource ===
+   * 'none'`). Only used to explain the disabled Test button; the disabling
+   * itself comes through `disabled`.
+   */
+  noTargetModel?: boolean
   detail?: TraePoolRowDetail | undefined
   claim?: TraePoolRowClaim | undefined
   onClaim?: ((accountId: string) => void) | undefined
@@ -1134,7 +1138,7 @@ interface MemberRowProps {
   relativeAt: (at: number, now: number, t: T) => string
 }
 
-function MemberRow({ account, models, rows, checked, onToggle, onTest, t, disabled, deleting, onDelete, canDelete, formatNumber, relativeAt, detail, claim, onClaim, showCheckin, deviceClaimed, poolEnabled, poolModelId }: MemberRowProps): ReactElement {
+function MemberRow({ account, models, rows, checked, onToggle, onTest, t, disabled, deleting, onDelete, canDelete, formatNumber, relativeAt, detail, claim, onClaim, showCheckin, deviceClaimed, poolEnabled, poolModelId, noTargetModel = false }: MemberRowProps): ReactElement {
   /**
    * Whether this row is the one billing the next request — and, with the pool on,
    * whether that claim is the pool's own.
@@ -1294,7 +1298,7 @@ function MemberRow({ account, models, rows, checked, onToggle, onTest, t, disabl
           type="button"
           className="dsm-btn dsm-btn-outline"
           disabled={disabled || hasCopy === false}
-          title={hasCopy === false ? t('row.poolNoCopyTestHint') : undefined}
+          title={hasCopy === false ? t('row.poolNoCopyTestHint') : (noTargetModel ? t('row.poolTargetNoneHint') : undefined)}
           onClick={onTest}
         >{t('row.poolRowTest')}</button>
         {/* A Host that cannot delete (legacy, no deleteAccountOf) must not render

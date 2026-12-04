@@ -38,6 +38,7 @@ import { TRAE_USAGE_PATH, withTraeRegion } from '../status-paths.ts'
 import { en, zh } from './locales.ts'
 import type { TraeSettingsKey } from './locales.ts'
 import { PluginIcon } from './plugin-icon.tsx'
+import { resolveRequestUrl } from './request-url.ts'
 import {
   setSidebarPanelWanted, sidebarPanelWanted, subscribeSidebarPanelWanted,
 } from './panel-switch.ts'
@@ -717,7 +718,7 @@ export function apply(ctx: ClientContext): void {
     syncPanelRegistration()
     void (async () => {
       try {
-        const response = await fetch(withTraeRegion(TRAE_USAGE_PATH, 'cn'), {
+        const response = await fetch(resolveRequestUrl(withTraeRegion(TRAE_USAGE_PATH, 'cn')), {
           headers: { accept: 'application/json' },
         })
         if (!response.ok) return
