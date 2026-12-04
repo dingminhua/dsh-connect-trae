@@ -253,3 +253,71 @@ describe('the account pool route', () => {
     expect(out.status()).toBe(400)
   })
 })
+
+/**
+ * The per-account TEST button, and the two causes it used to merge.
+ *
+ * `testOne` answers `undefined` for a MISSING TARGET MODEL (`index.ts`
+ * `resolveTargetModel(...).modelId === undefined`), while the route reads that
+ * same `undefined` as "unknown account" and answers 404. So a panel whose
+ * catalog has no free model reported that the user's own account did not exist,
+ * and the card flattened the 404 body into "the pool answered nothing usable".
+ *
+ * These tests separate the two causes. The route-level model check above the
+ * call already catches an EMPTY catalog; these cover the case where the route's
+ * catalog and the Host's disagree (a discovery landed in between), which is the
+ * only way `testOne` can still come back `undefined`.
+ */
+describe('the per-account test route', () => {
+  it('names the missing target model instead of claiming the account is unknown', async () => {
+    const handler = await route(deps({
+      test: async () => [],
+      // The route's own pre-check sees a catalog, so it proceeds; the Host's
+      // `testOne` re-resolves against ITS catalog and finds nothing to probe.
+      catalog: () => [{ id: 'free-model', name: 'Free', creditMultiplier: 0 } as never],
+      testOne: async () => undefined,
+    }))
+    const out = recorder()
+    await handler.handler(
+      request(`${TRAE_POOL_PATH}?region=cn&action=test&accountId=${A}`),
+      out.res,
+    )
+    // NOT 404: the account exists. "unknown account" sends the user to their
+    // account list for a problem that lives in the model catalog.
+    expect(out.status()).toBe(409)
+    expect(out.lines()[0]).toMatchObject({ action: 'test', reason: 'no-target-model' })
+  })
+
+  it('surfaces a Host failure as 500, not as a misleading 404', async () => {
+    // The old 404 branch was UNREACHABLE: `testOne` never throws for a missing
+    // account (it probes with no credential and reports `auth` instead), so the
+    // only way to reach the catch is a genuine Host failure — which
+    // `httpFailureOf` answers 500 for. Pinned so a future "let's call this 404"
+    // edit has to argue with a test.
+    const handler = await route(deps({
+      test: async () => [],
+      catalog: () => [{ id: 'free-model', name: 'Free', creditMultiplier: 0 } as never],
+      testOne: async () => { throw new Error('probe exploded') },
+    }))
+    const out = recorder()
+    await handler.handler(
+      request(`${TRAE_POOL_PATH}?region=cn&action=test&accountId=${B}`),
+      out.res,
+    )
+    expect(out.status()).toBe(500)
+    expect(out.lines()[0]).toMatchObject({ error: 'probe exploded' })
+  })
+
+  it('answers 409 before probing when the catalog has no free model at all', async () => {
+    // The pre-existing guard, kept as a regression pin: it is the one that
+    // fires on a fresh install before any discovery has landed.
+    const handler = await route(deps({ test: async () => [], testOne: async () => undefined }))
+    const out = recorder()
+    await handler.handler(
+      request(`${TRAE_POOL_PATH}?region=cn&action=test&accountId=${A}`),
+      out.res,
+    )
+    expect(out.status()).toBe(409)
+    expect(out.lines()[0]).toMatchObject({ reason: 'no-target-model' })
+  })
+})

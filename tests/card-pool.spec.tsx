@@ -1254,3 +1254,52 @@ describe('daily automatic check-in preference', () => {
     expect(saved.memberAccountIds).toEqual(['acc-a'])
   })
 })
+
+/**
+ * A REFUSED test request must say WHY, not "the pool answered nothing usable".
+ *
+ * The two `test` call sites were the only fetches in `AccountPool.tsx` that did
+ * not check `response.ok`. A refusal (409 no-target-model, 403, 503) answers a
+ * plain JSON body; feeding it to the NDJSON reader yielded zero lines, so the
+ * caller threw `row.poolLogGeneric` and the reason the route had just given was
+ * thrown away. Observed on a real install: the per-account button logged
+ * "批量操作失败：账号池未返回可用的结果" for a 409 whose body plainly said
+ * `no free model is available to test against`.
+ */
+describe('a refused pool test', () => {
+  it('reports the route\'s reason for a single-account test instead of a generic failure', async () => {
+    const { scope } = makeScope(pooledInitial({ enabled: true, memberAccountIds: ['acc-a'] }))
+    renderPool(basePool(), scope)
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(
+        JSON.stringify({ action: 'test', reason: 'no-target-model', error: 'no free model is available to test against' }),
+        { status: 409, headers: { 'content-type': 'application/json' } },
+      )))
+
+    fireEvent.click(within(poolRow('AccA')).getByRole('button', { name: 'row.poolRowTest' }))
+
+    // The translated 409 text names the actual cause…
+    await waitFor(() => {
+      expect(screen.getByText(/row\.poolErrNoFreeModel/u)).toBeTruthy()
+    })
+    // …and the generic "nothing usable" line must NOT be what the user reads.
+    expect(screen.queryByText(/row\.poolLogGeneric/u)).toBeNull()
+  })
+
+  it('reports the route\'s reason for a batch too', async () => {
+    const { scope } = makeScope(pooledInitial({ enabled: true, memberAccountIds: ['acc-a'] }))
+    renderPool(basePool(), scope)
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(
+        JSON.stringify({ action: 'test', reason: 'no-target-model', error: 'no free model is available to test against' }),
+        { status: 409, headers: { 'content-type': 'application/json' } },
+      )))
+
+    fireEvent.click(within(poolSection()).getByRole('button', { name: 'row.poolTestAll' }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/row\.poolErrNoFreeModel/u)).toBeTruthy()
+    })
+    expect(screen.queryByText(/row\.poolLogGeneric/u)).toBeNull()
+  })
+})

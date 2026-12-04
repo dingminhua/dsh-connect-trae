@@ -231,6 +231,12 @@ function renderRouteError(t: T, status: number, body: { reason?: unknown } | und
       case 'no-live-members': return t('row.poolErrNoLiveMembers')
       case 'target-model-stale': return t('row.poolErrTargetStale')
       case 'no-free-model': return t('row.poolErrNoFreeModel')
+      // The route's own spelling for "no model to probe with". It answered 404
+      // before this, so the client never had to translate it; without this arm
+      // it falls through to the generic conflict text and loses the one piece
+      // of advice that actually helps (refresh the catalog / pick a model).
+      case 'no-target-model': return t('row.poolErrNoFreeModel')
+      case 'stale-target': return t('row.poolErrTargetStale')
       default: return t('row.poolErrConflict')
     }
   }
@@ -451,6 +457,15 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
     const timer = setTimeout(() => { controller.abort() }, POOL_TEST_TIMEOUT_MS)
     try {
       const response = await fetch(resolveRequestUrl(withTraePoolAction(panel, 'test')), { method: 'POST', signal: controller.signal })
+      // Checked BEFORE the stream is read. A refusal (409 no-target-model, 403,
+      // 503) carries a plain JSON body, and feeding that to the NDJSON reader
+      // yielded zero lines — which the caller then reported as "the pool
+      // answered nothing usable", discarding the reason the route had just
+      // given. Every sibling request in this file already does this.
+      if (!response.ok) {
+        const body = await response.json().catch(() => undefined) as { reason?: unknown } | undefined
+        throw new Error(renderRouteError(t, response.status, body))
+      }
       const seen = new Set<string>()
       let sawAny = false
       // Streamed, so each finished account lands while the rest still run.
@@ -495,6 +510,11 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
     const timer = setTimeout(() => { controller.abort() }, POOL_TEST_TIMEOUT_MS)
     try {
       const response = await fetch(resolveRequestUrl(withTraePoolAccount(panel, 'test', account.accountId)), { method: 'POST', signal: controller.signal })
+      // Same reason as the batch above: a 409/403/503 body is JSON, not NDJSON.
+      if (!response.ok) {
+        const body = await response.json().catch(() => undefined) as { reason?: unknown } | undefined
+        throw new Error(renderRouteError(t, response.status, body))
+      }
       let sawAny = false
       const logged = new Set<string>()
       for await (const line of testLinesOf(response)) {

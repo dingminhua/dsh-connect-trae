@@ -1733,7 +1733,22 @@ export function registerTraeUsageRoute(ctx: Context, deps: TraeUsageRouteOptions
         if (single !== undefined && accountId !== undefined) {
           try {
             const row = await single(panel, accountId)
-            if (row === undefined) return json(res, 404, { error: 'unknown account' })
+            // `testOne` answers `undefined` for a MISSING TARGET MODEL — the
+            // Host re-resolves the model against its own catalog (which a
+            // discovery may have replaced since this route's check above) and
+            // returns early when it finds nothing to probe with. It does NOT
+            // mean "unknown account": that case throws, and reaches `failJson`
+            // below. Reading both as 404 told the user their own account did
+            // not exist, and the card then flattened the body into "the pool
+            // answered nothing usable" — three wrong statements for one
+            // missing model.
+            if (row === undefined) {
+              return json(res, 409, {
+                action,
+                reason: 'no-target-model',
+                error: 'no free model is available to test against',
+              })
+            }
             return json(res, 200, { rows: [poolTestRowViewOf(row)] })
           } catch (error: unknown) {
             return failJson(res, error)
