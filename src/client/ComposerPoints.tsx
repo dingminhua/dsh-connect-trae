@@ -71,7 +71,7 @@ import type { TraeWebAccountCredit, TraeWebAccountState, TraeWebCreditExpiry, Tr
 import { refreshIntervalMsOf, withTraePoolAction } from '../status-paths.ts'
 import { resolveRequestUrl } from './request-url.ts'
 import { POOL_TEST_TIMEOUT_MS, applyTestLine, outcomeLabel, testLinesOf } from './pool-test.ts'
-import { poolFailureOf } from './AccountPool.tsx'
+import { poolFailureOf } from './pool-failure.ts'
 import type { TraeRegion } from '../region.ts'
 import type { TraeSettingsKey } from './locales.ts'
 import type { TraeUsageCardInjected } from './TraeUsageCard.tsx'

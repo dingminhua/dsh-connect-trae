@@ -16,7 +16,7 @@
  * @module dsh-connect-trae/tests/pool-failure-text
  */
 import { describe, expect, it } from 'vitest'
-import { poolFailureText, type PoolFailureInput } from '../src/client/AccountPool.tsx'
+import { poolFailureText, type PoolFailureInput } from '../src/client/pool-failure.ts'
 
 /** A translator that returns the KEY, so assertions name the branch taken. */
 const t = (key: string, params?: Record<string, unknown>): string =>
