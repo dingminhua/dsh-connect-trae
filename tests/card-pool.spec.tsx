@@ -1303,3 +1303,36 @@ describe('a refused pool test', () => {
     expect(screen.queryByText(/row\.poolLogGeneric/u)).toBeNull()
   })
 })
+
+/**
+ * When the panel offers NO testable model, the per-row Test button must be
+ * disabled, exactly like the batch button next to it.
+ *
+ * The batch button already carried `pool.targetModelSource === 'none'`; the row
+ * button only checked `busy`/`writable`. On a panel whose catalog has no free
+ * model (the CN catalog has none as of 2026-12-04 — the cheapest is 0.06), the
+ * row button stayed enabled and every click was a guaranteed 409. A control
+ * whose only outcome is a failure should not be clickable.
+ */
+describe('the per-row test button when no model is testable', () => {
+  it('is disabled, and says why, when the panel has no free model', async () => {
+    const { scope } = makeScope(pooledInitial({ enabled: true, memberAccountIds: ['acc-a'] }))
+    // `targetModelSource: 'none'` is what the Host reports for a catalog with
+    // no `creditMultiplier === 0` entry.
+    renderPool({ ...basePool(), targetModelSource: 'none' }, scope)
+
+    const button = within(poolRow('AccA')).getByRole('button', { name: 'row.poolRowTest' }) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    // The reason must be reachable, not just implied by a dead button.
+    expect(button.getAttribute('title')).toBe('row.poolTargetNoneHint')
+  })
+
+  it('stays enabled when a target model IS available', async () => {
+    // The guard must not be over-broad: with a resolved model the button works.
+    const { scope } = makeScope(pooledInitial({ enabled: true, memberAccountIds: ['acc-a'] }))
+    renderPool({ ...basePool(), targetModelSource: 'free', targetModelId: 'free-1' }, scope)
+
+    const button = within(poolRow('AccA')).getByRole('button', { name: 'row.poolRowTest' }) as HTMLButtonElement
+    expect(button.disabled).toBe(false)
+  })
+})

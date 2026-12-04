@@ -873,13 +873,18 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
               checked={selected.has(account.accountId)}
               poolEnabled={pool.enabled === true}
               poolModelId={pool.targetModelId ?? ''}
+              noTargetModel={pool.targetModelSource === 'none'}
               detail={details?.[account.accountId]}
               claim={claims?.[account.accountId]}
               onClaim={onClaim}
               onToggle={() => { toggleMember(account.accountId) }}
               onTest={() => { void runSingleTest(account) }}
               t={t}
-              disabled={busy !== undefined || !writable}
+              // `targetModelSource === 'none'` matters here for the same reason
+              // the batch button checks it: a panel with no testable model makes
+              // every click a guaranteed 409. Leaving the row button enabled
+              // offered a control whose only outcome was that refusal.
+              disabled={busy !== undefined || !writable || pool.targetModelSource === 'none'}
               deleting={deletingIds.has(account.accountId)}
               onDelete={() => { void deleteAccount(account) }}
               canDelete={pool.deleteSupported === true}
@@ -1141,6 +1146,12 @@ interface MemberRowProps {
    * probe cell only reprints a model name when it differs from that choice.
    */
   poolModelId: string
+  /**
+   * The panel has no model a test could probe with (`targetModelSource ===
+   * 'none'`). Only used to explain the disabled Test button; the disabling
+   * itself comes through `disabled`.
+   */
+  noTargetModel?: boolean
   detail?: TraePoolRowDetail | undefined
   claim?: TraePoolRowClaim | undefined
   onClaim?: ((accountId: string) => void) | undefined
@@ -1155,7 +1166,7 @@ interface MemberRowProps {
   relativeAt: (at: number, now: number, t: T) => string
 }
 
-function MemberRow({ account, models, rows, checked, onToggle, onTest, t, disabled, deleting, onDelete, canDelete, formatNumber, relativeAt, detail, claim, onClaim, showCheckin, deviceClaimed, poolEnabled, poolModelId }: MemberRowProps): ReactElement {
+function MemberRow({ account, models, rows, checked, onToggle, onTest, t, disabled, deleting, onDelete, canDelete, formatNumber, relativeAt, detail, claim, onClaim, showCheckin, deviceClaimed, poolEnabled, poolModelId, noTargetModel = false }: MemberRowProps): ReactElement {
   /**
    * Whether this row is the one billing the next request — and, with the pool on,
    * whether that claim is the pool's own.
@@ -1315,7 +1326,7 @@ function MemberRow({ account, models, rows, checked, onToggle, onTest, t, disabl
           type="button"
           className="dsm-btn dsm-btn-outline"
           disabled={disabled || hasCopy === false}
-          title={hasCopy === false ? t('row.poolNoCopyTestHint') : undefined}
+          title={hasCopy === false ? t('row.poolNoCopyTestHint') : (noTargetModel ? t('row.poolTargetNoneHint') : undefined)}
           onClick={onTest}
         >{t('row.poolRowTest')}</button>
         {/* A Host that cannot delete (legacy, no deleteAccountOf) must not render
