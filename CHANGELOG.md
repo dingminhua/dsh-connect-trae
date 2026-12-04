@@ -1,5 +1,52 @@
 # Changelog
 
+## 4.19.9 (2026-12-05)
+
+### Fixes
+
+#### 反代子路径下请求丢前缀导致 502（issue #112，@IosephusChen 贡献）
+
+**症状。** DSH 通过飞牛 NAS 的统一网关挂在子路径下（`https://<域名>:2639/app/Harness/dsh/`）时，
+卡片数字全部停在「请求失败」，点「导入账号」报
+`Unexpected token '<', "<html>..." is not valid JSON`。直连 `127.0.0.1:13080` 完全正常。
+
+**根因。** 前端把路由写死成绝对路径 `fetch("/plugins/dsh-connect-trae/...")`。在 `/app/Harness/dsh/`
+下，开头的 `/` 让它相对**站点根**解析，挂载前缀丢了；网关的 `location /p`（相册的前缀匹配）接住了
+这个请求，转发到没在跑的 socket（`connect() to unix:/var/run/trim_photos.sock failed`），回 502 HTML。
+**请求根本没到 DSH。**
+
+**改法。** 新增 `src/client/request-url.ts` 的 `resolveRequestUrl()`，按 `document.baseURI` 解析——
+这正是 DSH 自己（`stream-client.ts` / `socket.ts`）处理同一问题的做法。6 个客户端模块、19 处 fetch
+全部包一层。`src/status-paths.ts` 的常量**一行未动**：服务端路由必须保持绝对路径（Host 在站点根
+注册），只有浏览器半边需要改写。
+
+三条安全性质都有断言钉住：只返回 origin-relative 的 `pathname + search`（origin 永不改变，
+`credentials: 'same-origin'` 语义不变）；在 `/` 与桌面 `dsh-app://app/` 下结果与旧 URL **字节级相同**；
+无 `document` 或不可解析时回退原路径。
+
+#### 单账号测试的「没有可用模型」不再报成「账号不存在」
+
+`testOne` 在找不到可测模型时返回 `undefined`，路由把它读成「未知账号」并回 404——用户会去翻账号
+列表，而问题在模型目录里。改为 **409 + `reason: 'no-target-model'`**，与批量路由同一套词表。
+顺带确认原 404 分支是不可达死代码（账号不存在会抛错走 500），有测试钉住免得以后改回去。
+
+#### 客户端不再吞掉拒绝原因
+
+`test` 是 `AccountPool.tsx` 里唯一不检查 `response.ok` 的请求，服务端明明回了 409
+`no free model is available to test against`，客户端却报「批量操作失败：账号池未返回可用的结果」。
+新增 `poolFailureText()` 的三层规则：已知 reason 本地化 → 未知 reason 用 Host 原文 → 无 reason 时
+按 status 给文案。中文 UI 里不再冒出英文句子。
+
+**一处重构（维护者补）。** 上述纯函数原本写在 `AccountPool.tsx` 里，而
+`tests/pool-failure-text.spec.ts` 从 `.tsx` 导入它——根 `tsconfig.json` exclude 了 `src/client`
+且未开 `jsx`，`tsc` 报 `TS6142`。vitest 有自己的 jsx 配置所以测试能过、typecheck 过不了，CI 会拦下。
+已挪到 `src/client/pool-failure.ts`（纯 `.ts`，不依赖 React），与 `checkin-error.ts` /
+`request-url.ts` 的既有惯例一致。
+
+**测试。** PR 自带 16 例（`request-url.spec.ts` 7 + `pool-failure-text.spec.ts` 9），含两条源码守卫：
+每个客户端模块的每处 `fetch(` 第一个实参必须是 `resolveRequestUrl(`（跨行也能抓到），服务端常量必须
+保持绝对路径且该模块不得出现 `document` / `window`。守卫经变异验证：解开一处包装后能指名文件变红。
+
 ## 4.19.8 (2026-12-04)
 
 ### Improvements
