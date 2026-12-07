@@ -32,6 +32,7 @@ import type { ComposerPointsGateProps } from './ComposerPointsGate.tsx'
 import { TRAE_SETTINGS_ID, openPluginSettingsPage } from './settings-route.ts'
 import { MODEL_LABEL_PRIORITY, TRAE_MODEL_LABEL_PROVIDERS, TraeModelLabel } from './TraeModelLabel.tsx'
 import { declaredSlotKind, modelLabelSeats, registerModelLabelSeats } from './model-label-seat.ts'
+import { pickSettingsNamespace } from './settings-namespace.ts'
 import type { TraeUsageCardInjected } from './TraeUsageCard.tsx'
 import type { TraeCreditPosition } from '../status-paths.ts'
 import { TRAE_USAGE_PATH, withTraeRegion } from '../status-paths.ts'
@@ -291,7 +292,13 @@ export function apply(ctx: ClientContext): void {
         let served: { ns: string } | undefined
         try {
           const namespaces = forms?.describe().getSnapshot().view?.namespaces ?? []
-          served = namespaces.find(entry => entry.ns === 'trae' || /trae/i.test(entry.ns))
+          // NOT a bare `/trae/i` find (issue #113): that substring match also
+          // accepts a SIBLING plugin's namespace (`llm-connect-trae-models`
+          // from `dsh-connect-trae-models`), and binding to it made every save
+          // be refused by the Host's schema check while the card still looked
+          // writable. See `pickSettingsNamespace` for the ordered rule.
+          const picked = pickSettingsNamespace(namespaces)
+          served = picked === undefined ? undefined : { ns: picked }
         } catch { /* mirror not ready: keep the current binding */ }
         const next = served === undefined || forms === undefined ? undefined : forms.get(served.ns)
         if (next !== current) {

@@ -1,5 +1,44 @@
 # Changelog
 
+## 4.19.11 (2026-12-07)
+
+### Fixes
+
+#### 设置命名空间不再被同装插件的名字抢走（issue #113）
+
+**症状。** 同时安装 `dsh-connect-trae-models` 时，「Trae 积分与模型」设置页点保存报
+`settings field "accounts" was not persisted by the settings write (the Host refused the write)`，
+面板同时显示「本面板暂无可用免费模型」——而插件诊断页一切正常。
+
+**根因。** 客户端绑定 settings 命名空间用的是贪婪子串匹配：
+
+```ts
+namespaces.find(entry => entry.ns === 'trae' || /trae/i.test(entry.ns))
+```
+
+`/trae/i` 会命中**另一个插件**的命名空间——`dsh-connect-trae-models` 的条目是
+`llm-connect-trae-models`，同样含 `trae`。当它在 describe 列表里排在前面，`find()` 就返回它，
+卡片绑到别人的命名空间上，写入被 Host 按对方 schema 校验后拒绝。
+
+**比「找不到」更糟的是绑错。** 找不到时 scope 报 `writable: false`，卡片是只读的、行为诚实；
+绑错时 scope 报 `writable: true`，控件可点，唯一症状是保存被拒——这就是报告者看到「诊断页正常、
+卡片却存不了任何东西」的原因。
+
+**改法。** 新增 `src/client/settings-namespace.ts` 的 `pickSettingsNamespace()`，按序：
+
+1. 自己的条目 id 精确匹配（`dsh-connect-trae`）；
+2. 含 `trae` 且**不是兄弟插件**的命名空间（排除 `models` / `workbuddy`）；
+3. 声明的兜底 `trae`；
+4. 仍排除兄弟插件的模糊匹配，让非常规挂载名仍能绑上。
+
+第 4 步刻意保留：本模块的职责是绑上一个能用的命名空间，但**绑错比不绑更糟**，所以兜底也不碰
+兄弟插件——宁可如实报「没有命名空间」让卡片只读，也不写进不属于自己的命名空间。
+
+**测试（先红后绿 + 变异验证）。** `tests/settings-namespace.spec.ts` 7 例，覆盖报告者给出的
+具体顺序（models 条目在前）、`include:` 前缀挂载、仅有兄弟插件时不得绑定、兜底与模糊匹配。
+把规则改回原来的贪婪 `find` 做变异，4 条断言同时变红，并直接复现报告者的现象
+（`expected 'llm-connect-trae-models' to be 'dsh-connect-trae'`）。
+
 ## 4.19.10 (2026-12-05)
 
 ### Tests
