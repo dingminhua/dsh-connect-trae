@@ -1,3 +1,4 @@
+import { sharedDeviceSpent } from './checkin-gate.ts'
 import { updateStickyTabs } from './series-layout.ts'
 import { PluginIcon } from './plugin-icon.tsx'
 /**
@@ -1877,16 +1878,19 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
    * check-in that could only fail — visible as soon as two accounts sit next to
    * each other in one table.
    */
-  const deviceClaimedToday = (() => {
-    for (const state of Object.values(accountStatusByRegion[activeRegion])) {
-      if (state?.checkin?.didCheckedIn === true) return true
-    }
-    for (const spent of Object.values(deviceSpentByRegion[activeRegion])) {
-      if (spent) return true
-    }
-    return status.status === 'signed-in' && status.pool !== undefined
-      && status.pool.accounts.some(account => account.deviceCheckedIn === true)
-  })()
+  // Whether the SHARED check-in device is already spent today (issue #114).
+  //
+  // Trae allows one account's daily check-in per DEVICE, so one claim greys out
+  // the rest — that part is correct. But `pool.perAccountCheckinDevice` derives a
+  // separate device id per account, so with it ON nothing is shared and the gate
+  // must not fire. It used to fire unconditionally, which disabled every other
+  // account's button next to a row still offering `签到 +100`.
+  const deviceClaimedToday = sharedDeviceSpent({
+    perAccountCheckinDevice: status.status === 'signed-in' && status.pool?.perAccountCheckinDevice === true,
+    accountStatus: accountStatusByRegion[activeRegion],
+    deviceSpent: deviceSpentByRegion[activeRegion],
+    ...status.status === 'signed-in' && status.pool !== undefined ? { poolAccounts: status.pool.accounts } : {},
+  })
 
   const claimViewOf = (accountId: string, state: TraeWebAccountState | undefined): { label: string; title: string; disabled: boolean; busy: boolean; claimable: boolean; settled: 'claimed' | 'device' | undefined } => {
     const checkin = state?.checkin

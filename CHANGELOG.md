@@ -1,5 +1,55 @@
 # Changelog
 
+## 4.19.14 (2026-12-08)
+
+### Fixes
+
+#### 开启「独立签到设备号」后，一个账号签到会禁掉其他账号的按钮（issue #114）
+
+**症状。** 用户在账号池里开启「为每个账号使用独立的签到设备号」（`pool.perAccountCheckinDevice: true`），
+第一个账号签到成功后，**其余账号的签到按钮全部变灰不可点**，而按钮上仍写着 `签到 +100`：
+
+```
+未知  签到 +100   ← 灰的，点不了
+```
+
+`+100` 说明插件已算出「这个账号能签、奖励 100」，只是按钮不肯给。
+
+**根因。** Trae 的规则是「一台设备每天只能签到一个账号」（业务码 `9074`），所以卡片上有一道
+「共享设备已用掉」的门：一旦某个账号今天签过，其余账号的按钮就变灰——因为再点也必然失败。
+
+这道门本身是对的。**但它在 `perAccountCheckinDevice` 开启时不该触发**：该选项为每个账号派生
+独立的 16 位签到设备号，各签各的、互不影响，「共用一台设备」这个前提根本不成立。
+
+旧代码无条件计算这道门：
+
+```ts
+const deviceClaimedToday = (() => {
+  for (const state of ...) if (state?.checkin?.didCheckedIn === true) return true
+  ...
+})()
+```
+
+于是第一个账号签到 → 第二个账号被无理由禁用。
+
+**修法。** 把判断抽成纯函数 `sharedDeviceSpent()`（`src/client/checkin-gate.ts`），开头加一条短路：
+
+```ts
+// 每个账号有独立设备号时，没有任何东西是「共用」的，
+// 也就谈不上「已用掉」——这道门必须不触发。
+if (input.perAccountCheckinDevice) return false
+```
+
+卡片改为调用它，并把 `status.pool.perAccountCheckinDevice` 传进去。该字段只在保存的配置里
+显式写了才下发（`web-status.ts` 的既有约定），所以老配置读到 `false`、行为与修复前一致。
+
+**测试。** `tests/checkin-gate.spec.ts` 6 例：共享设备已签到时为 `true`、**独立设备号时即使
+一个账号已签也为 `false`**（直接复现报告场景）、无人签到为 `false`、本地记录 `deviceSpent`
+生效、池名单 `deviceCheckedIn` 生效、池名单缺失视为「无证据」。
+
+变异验证：删掉那行短路，`is NOT spent when each account has its own device, even if one claimed`
+立刻变红（`expected true to be false`）。
+
 ## 4.19.13 (2026-12-08)
 
 ### Docs
