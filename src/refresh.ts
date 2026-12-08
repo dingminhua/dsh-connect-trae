@@ -73,6 +73,50 @@ const CURRENT_CONTRACT: Readonly<Record<TraeEdition, TraeRefreshContract>> = {
 }
 
 /**
+ * The OAuth host each edition's ExchangeToken actually answers on, when the
+ * credential itself does not name one (issue #115).
+ *
+ * ONLY entries backed by a measurement are listed. The reporter probed every
+ * candidate host with a deliberately invalid refresh token (no real credential
+ * spent) and got:
+ *
+ *   api.trae.cn                 -> 401 `20101 refresh token is invalid` (endpoint EXISTS)
+ *   console.enterprise.trae.cn  -> 404 Not Found                       (no endpoint)
+ *   work.enterprise.trae.cn     -> 405
+ *   trae-api-cn.mchost.guru     -> 404
+ *
+ * So the CN install's OAuth endpoint is `api.trae.cn` REGARDLESS of which
+ * gateway its chat requests go through — an enterprise account whose chat bills
+ * through `console.enterprise.trae.cn` still refreshes here. That is why this
+ * table keys on the EDITION, not on the credential's chat host.
+ *
+ * `sg` / `solo-sg` are deliberately absent: their OAuth host is not verified in
+ * `docs/INTL_SG_EVIDENCE.md`, and guessing one would replace an honest "host is
+ * missing" with a request to a host that may not exist. An edition missing from
+ * this table keeps failing loudly.
+ */
+const DEFAULT_REFRESH_HOST: Readonly<Partial<Record<TraeEdition, string>>> = {
+  cn: 'https://api.trae.cn',
+  solo: 'https://api.trae.cn',
+}
+
+/**
+ * The host to exchange a token on: the credential's own when it names one, else
+ * the measured default for its edition.
+ *
+ * A credential saved before the client stopped writing `host` (issue #115) has
+ * `host: ''` on disk. Without this fallback it could never refresh again — and
+ * the reporter had 17 such copies, all dead until re-signed-in.
+ */
+function refreshHostOf(credential: TraeCredential): string {
+  const claimed = typeof credential.host === 'string' ? credential.host.trim() : ''
+  if (claimed !== '') return claimed
+  const fallback = DEFAULT_REFRESH_HOST[credential.edition]
+  if (fallback === undefined) throw new Error('Trae refresh host is missing')
+  return fallback
+}
+
+/**
  * Stable device identity for the DeviceInfo body, sourced from the app's own
  * storage. Every field except `deviceId`/`machineId` is optional: the server
  * requires `DeviceID`, `PlatformCode` and `DeviceType` (verified: dropping
@@ -298,7 +342,7 @@ export async function refreshTraeCredential(
     attempts.push(`${contract.path}: no device keypair in this install's storage`)
   } else {
     try {
-      return await postExchangeToken(credential.host, contract.path, currentBody(credential, contract, device), signal, 'Trae token refresh')
+      return await postExchangeToken(refreshHostOf(credential), contract.path, currentBody(credential, contract, device), signal, 'Trae token refresh')
     } catch (error: unknown) {
       attempts.push(`${contract.path}: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -306,7 +350,7 @@ export async function refreshTraeCredential(
 
   // --- Superseded contract: no device block, but the same ClientID split. ---
   try {
-    return await postExchangeToken(credential.host, TRAE_LEGACY_EXCHANGE_TOKEN_PATH, legacyBody(credential, contract.clientId), signal, 'Trae token refresh (legacy)')
+    return await postExchangeToken(refreshHostOf(credential), TRAE_LEGACY_EXCHANGE_TOKEN_PATH, legacyBody(credential, contract.clientId), signal, 'Trae token refresh (legacy)')
   } catch (error: unknown) {
     attempts.push(`${TRAE_LEGACY_EXCHANGE_TOKEN_PATH}: ${error instanceof Error ? error.message : String(error)}`)
   }

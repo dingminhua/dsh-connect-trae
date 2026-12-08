@@ -1,5 +1,75 @@
 # Changelog
 
+## 4.19.12 (2026-12-08)
+
+### Fixes
+
+#### 企业版「未登录」：凭据不再带顶层 `host` 时仍能刷新（issue #115）
+
+**症状。** Trae CN 3.4.28 上，企业/团队版面板恒显示「未登录」，重新登录无效：
+
+```
+trae: token refresh failed and access token is expired
+(Error: Trae token refresh failed —
+  /trae/api/v3/oauth/ExchangeToken: Trae refresh host is missing;
+  /cloudide/api/v3/trae/oauth/ExchangeToken: Trae refresh host is missing);
+sign in again in Trae
+```
+
+`GET /usage?region=enterprise` 返回 `status: "signed-out"`，`searched` 非空——凭据文件找到了，不是路径问题。
+
+**根因。** Trae CN 3.4.28 不再写解密后凭据的**顶层** `host` 字段。企业版把端点挪到了
+`account.saasBootConfig`，`storage.json` 里另有明文 `iCubeHostInfo`。而
+`normalizeTraeCredential()` 只读顶层：
+
+```ts
+host: optionalString(value['host']) ?? '',
+```
+
+于是 `credential.host === ''`，`refresh.ts` 的 `normalizeHost('')` 对**当前契约和旧契约两条路**
+都抛 `Trae refresh host is missing`。重新登录救不回来，因为新凭据同样不带顶层 `host`。
+
+**两层修法，各自有测试守着。**
+
+1. **`normalizeTraeCredential()` 补 host 来源**：顶层缺失时读
+   `account.saasBootConfig.apiHost`。`credential.host` 不再是空串，`regionOfHost()` 也能把企业凭据
+   判回 `cn`（此前 `host: ''` 时只能退到 `regionOfEdition`，靠运气才对）。
+
+   **只取 `apiHost`，刻意不取 `consoleHost`**——这是实测选择，不是偏好。报告者用**故意无效的
+   refresh token** 探测（不消耗真实凭据与额度）：
+
+   | host | `ExchangeToken` |
+   | --- | --- |
+   | `api.trae.cn` | 401 `20101 refresh token is invalid`（端点存在） |
+   | `console.enterprise.trae.cn` | **404 Not Found** |
+   | `work.enterprise.trae.cn` | 405 |
+
+   退回 `consoleHost` 会把「host 缺失」变成「404」——后者更糟，因为它看起来像真端点的真回答，
+   会把下一个读代码的人引向错误的问题。
+
+2. **`refreshTraeCredential()` 加按 region 的 host 兜底**：磁盘上**已经存成 `host: ''`** 的凭据
+   （报告者本机 17 份全是）不必等重新登录。新增 `DEFAULT_REFRESH_HOST`，只收录**经过实测**的条目：
+
+   ```ts
+   cn: 'https://api.trae.cn', solo: 'https://api.trae.cn'
+   ```
+
+   `sg` / `solo-sg` **故意不收录**——它们的 OAuth host 未在 `docs/INTL_SG_EVIDENCE.md` 中验证，
+   猜一个等于把诚实的「host 缺失」换成打向可能不存在的 host 的请求。表里没有的 edition 继续
+   大声失败。
+
+   这也解释了为什么按 **edition** 而非 chat host 建表：CN 安装的 OAuth 端点在 `api.trae.cn`，
+   与该账号的 chat 走哪个网关无关——企业号 chat 走 `console.enterprise.trae.cn`，刷新仍在这里。
+
+**测试（先红后绿 + 变异验证）。** `tests/credential-host.spec.ts` 6 例：企业版无顶层 `host`
+时回退 `apiHost`、有顶层时优先顶层、**不得回退 `consoleHost`**、什么都声明时保持空串（诚实失败）、
+空 host 的 CN 凭据刷新打到 `api.trae.cn`、未验证的 edition 继续抛
+`refresh contract is not verified`。
+
+把两层修复分别改回原样做变异，`falls back to account.saasBootConfig.apiHost` 与
+`refreshes a CN credential against api.trae.cn when host is empty` 同时变红，且后者的失败原文
+就是报告者贴的那句 `Trae refresh host is missing`。
+
 ## 4.19.11 (2026-12-07)
 
 ### Fixes

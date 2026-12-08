@@ -269,6 +269,41 @@ function userRegionOf(value: unknown): string | undefined {
   return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
 }
 
+/**
+ * The endpoint a credential belongs to, from whichever place the client wrote it.
+ *
+ * Trae CN 3.4.28 stopped writing a top-level `host` (issue #115). Enterprise /
+ * team installs carry the endpoints one level down under
+ * `account.saasBootConfig`, and `storage.json` keeps a plaintext `iCubeHostInfo`
+ * beside the encrypted blob.
+ *
+ * `apiHost` is the ONLY member used here, and that is a measured choice, not a
+ * preference: the reporter probed `ExchangeToken` on every candidate host with a
+ * deliberately invalid refresh token (no real credential spent) and found
+ *
+ *   api.trae.cn                   -> 401 `20101 refresh token is invalid` (endpoint EXISTS)
+ *   console.enterprise.trae.cn    -> 404 Not Found                        (no endpoint)
+ *   work.enterprise.trae.cn       -> 405
+ *
+ * So falling back to `consoleHost` would turn "host is missing" into "404",
+ * which is worse: a 404 looks like a real answer from a real endpoint and sends
+ * the next reader hunting the wrong problem. `consoleHost` is therefore
+ * deliberately NOT consulted.
+ *
+ * Returning `''` when nothing declares a host keeps the failure honest: the
+ * refresh then reports `Trae refresh host is missing`, which is exactly true.
+ */
+function hostOfCredential(value: Record<string, unknown>, account: Record<string, unknown> | undefined): string {
+  const top = optionalString(value['host'])
+  if (top !== undefined) return top
+  const boot = account?.['saasBootConfig']
+  if (typeof boot === 'object' && boot !== null && !Array.isArray(boot)) {
+    const apiHost = optionalString((boot as Record<string, unknown>)['apiHost'])
+    if (apiHost !== undefined) return apiHost
+  }
+  return ''
+}
+
 export function normalizeTraeCredential(raw: unknown, edition: TraeEdition, source: TraeCredential['source']): TraeCredential | undefined {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
   const value = raw as Record<string, unknown>
@@ -290,7 +325,7 @@ export function normalizeTraeCredential(raw: unknown, edition: TraeEdition, sour
     userId: optionalString(value['userId']) ?? '',
     ...accountName === undefined ? {} : { accountName },
     ...tenantId === undefined ? {} : { tenantId },
-    host: optionalString(value['host']) ?? '',
+    host: hostOfCredential(value, account),
     ...userRegion === undefined ? {} : { userRegion },
     expiresAtMs,
     ...refreshExpiresAtMs === undefined ? {} : { refreshExpiresAtMs },
