@@ -219,10 +219,28 @@ const ENTERPRISE_REQUEST_IMAGE_BUDGET_COUNT = 5
  *
  * WHY 8 MiB AND NOT 10. The budget bounds the IMAGES; the request also carries
  * the system prompt, tool declarations and message text. 8 MiB leaves 2 MiB of
- * envelope, which the measured requests did not come close to (tool
- * declarations ~49 KB). The failure this fixes: a real 15-image session reached
- * 12.32 MB of base64 image payload, under the old 20 MiB budget and over the
- * 10 MiB cap, and died at step 20 with `413 Request Entity Too Large`.
+ * envelope. The failure this fixes: a real 15-image session reached 12.32 MB of
+ * base64 image payload, under the old 20 MiB budget and over the 10 MiB cap,
+ * and died at step 20 with `413 Request Entity Too Large`.
+ *
+ * THE 2 MiB ENVELOPE IS NOT ENOUGH FOR LONG SESSIONS (issue #116). This comment
+ * used to claim the measured requests "did not come close to" 2 MiB because
+ * tool declarations are only ~49 KB. That reasoning was wrong: tool
+ * declarations are FIXED, while the envelope's real occupant — message text —
+ * grows with the session. A reported 45-image session measured 8,220,408 B of
+ * base64 images (164 KiB UNDER this budget, so `requiredImageOffload()` returned
+ * 0 and offload never fired) plus ~2.13 MiB of text, for ~9.97 MiB against the
+ * 10 MiB cap. Every round then re-sent the same oversized body: permanent 413.
+ *
+ * This is NOT fixable by lowering the number. Any fixed envelope loses to text
+ * that grows without bound; lowering it only moves the cliff. The real defect
+ * is that `maxRequestImageBytes` bounds a PART while the gateway bounds the
+ * WHOLE body, and `/compact` cannot help because it replays the same prefix to
+ * reuse the KV cache — its request is never smaller than the one that failed.
+ * Reported upstream:
+ * https://github.com/deepseek-ai/deepseek-harness/discussions/15155
+ *
+ * Do NOT read this constant as a safety guarantee for long sessions.
  */
 const ENTERPRISE_MAX_REQUEST_IMAGE_BYTES = 8_388_608
 

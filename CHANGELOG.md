@@ -1,5 +1,37 @@
 # Changelog
 
+## 4.19.13 (2026-12-08)
+
+### Docs
+
+#### 更正 `maxRequestImageBytes` 注释里被证伪的假设（issue #116）
+
+**没有行为变更**，只改注释——但改的是一段会误导后人的注释，所以单独发一版。
+
+`src/adapter.ts` 里企业路由 8 MiB 图片预算的说明原本写着：
+
+> 8 MiB leaves 2 MiB of envelope, which the measured requests did not come close to (tool declarations ~49 KB).
+
+**这个推理是错的。** 工具声明是**固定**开销，而信封的真实占用是**随会话增长的文本**。用固定项去代表整体，结论只在短会话成立。
+
+实测反例（issue #116，45 张图的企业版长会话）：
+
+| 项 | 值 |
+| --- | --- |
+| 图片 base64 | 8,220,408 B（低于 8 MiB 预算 **164 KiB**） |
+| `requiredImageOffload()` | **0** → 卸载不触发 |
+| 文本侧（正文 + 工具参数 + 声明 + 系统提示 + JSON 开销） | ≈ 2.13 MiB |
+| 合计 | **≈ 9.97 MiB**，距 10 MiB 网关只差 30 KiB |
+
+图片"装得下"→ 宿主照发 → openresty 按 body 体积拒 → 每轮重发同一份 → **永久 413**。
+
+**为什么不是「把 8 MiB 调小」就能解决。** 任何固定信封都会输给无界增长的文本，调小只是把悬崖推远。真正的缺陷是：`maxRequestImageBytes` 约束的是**部分**，而网关约束的是**整个 body**；`/compact` 也救不了，因为它为复用 KV cache 而重放同一前缀，请求体永远不小于失败的那个。
+
+已在注释里写清这三点，并指向上游报告：
+https://github.com/deepseek-ai/deepseek-harness/discussions/15155
+
+并明确加了一句 `Do NOT read this constant as a safety guarantee for long sessions.`——防止下一个读者（包括未来的我）再把它当成保证。
+
 ## 4.19.12 (2026-12-08)
 
 ### Fixes
