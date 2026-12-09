@@ -1,5 +1,35 @@
 # Changelog
 
+## 4.19.15 (2026-12-09)
+
+### Fixes
+
+#### 刷新失败的错误提示补上「切换账号」这一条出路（issue #120）
+
+**症状。** 用户保存了账号 A 的绑定 → 在 Trae 里退出 A、登录 B → 插件能检测到 B、能显示 B 的积分，
+但底部报错 `token refresh failed and access token is expired ... sign in again in Trae`，面板显示未登录。
+
+**根因不是 B 坏了，是绑定还指着 A。** 「显示谁的积分」和「用谁计费」是两件事：B 是当前登录、
+能查到余额；但计费绑定仍是 A，插件拿 A 的旧凭据去刷新，而 A 的 token 已随登出被吊销 → 401。
+
+插件**有意不自动切换绑定**——代码注释写明「你明确选了 A，就不能偷偷改成 B 计费」。这是对的。
+问题在于错误提示只给了一种出路：`sign in again in Trae`。**这对切换账号场景是误导的**——
+用户会去 Trae 重新登录 A（那个已经登出、且他并不想用的账号），陷入无效的重登循环。
+
+**修法。** 两处刷新失败错误的引导语补上第二条出路：
+
+```
+sign in again in Trae, or if you switched Trae accounts,
+select the current account in the plugin account list and save
+```
+
+措辞刻意覆盖两种情况，且不误导：token 被吊销时「重新登录」是对的；账号切走时
+「在插件账号列表改选当前账号」才是对的。不猜测是哪一种，把两条都摆出来让用户选。
+
+**测试。** `tests/refresh-error-hint.spec.ts` 1 例：刷新失败的错误必须同时提到
+`select the current account`。变异验证：把两处引导语都改回原样，该断言变红
+（`expected ... to throw matching /select the current account/`）。
+
 ## 4.19.14 (2026-12-08)
 
 ### Fixes

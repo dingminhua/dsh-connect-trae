@@ -1581,7 +1581,7 @@ export class TraeCredentialStore {
   private async refreshNow(credential: TraeCredential): Promise<TraeCredential> {
     if (credential.refreshToken === undefined || (credential.refreshExpiresAtMs !== undefined && credential.refreshExpiresAtMs <= Date.now())) {
       if (credential.expiresAtMs > Date.now() + 30_000) return credential
-      throw new Error('trae: access token expired and no valid refresh token is available; sign in again in Trae')
+      throw new Error('trae: access token expired and no valid refresh token is available; sign in again in Trae, or if you switched Trae accounts, select the current account in the plugin account list and save')
     }
     try {
       const outcome = await this.refresh(credential)
@@ -1615,7 +1615,7 @@ export class TraeCredentialStore {
       return refreshed
     } catch (error: unknown) {
       if (credential.expiresAtMs > Date.now() + 30_000) return credential
-      throw new Error(`trae: token refresh failed and access token is expired (${String(error)}); sign in again in Trae`)
+      throw new Error(`trae: token refresh failed and access token is expired (${String(error)}); sign in again in Trae, or if you switched Trae accounts, select the current account in the plugin account list and save`)
     }
   }
 }
