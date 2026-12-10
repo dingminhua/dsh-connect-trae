@@ -36,6 +36,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TraeUsageCard } from '../src/client/TraeUsageCard.tsx'
 import { TRAE_CARD_CSS } from '../src/client/styles.ts'
+import { seriesLayoutCss } from '../src/client/series-layout.ts'
 import type { TraeSettingsKey } from '../src/client/locales.ts'
 
 afterEach(() => {
@@ -231,6 +232,25 @@ describe('the card splits into three sections', () => {
     // this one changes a drawing.
     const prefs = panel('capabilities').querySelector('.dsm-trae-prefs')
     expect(prefs?.lastElementChild?.classList.contains('dsm-icon-preference')).toBe(true)
+  })
+
+  it('pins the models save bar to the bottom, like the account one', () => {
+    // The bar used to be the model list's last row and nothing more: it scrolled
+    // away with the content, so the two buttons that apply a catalog edit were
+    // only reachable by scrolling to the very end. The account panel's bar was
+    // already sticky, so the same card showed two different behaviours — the
+    // models save button looked like it had gone missing.
+    //
+    // Asserted on the generated CSS, not on layout: jsdom computes no geometry,
+    // so a rendered assertion here could only restate `position:sticky` from a
+    // style object. The geometry itself was measured in a real browser.
+    const css = seriesLayoutCss('trae')
+    expect(css).toContain('.dsm-trae-section .dsm-trae-usage .dsm-trae-model-actions{position:sticky')
+    // Same two offsets as the account bar: the shell's `.options` column pads
+    // 24px below the scroll column's content box and the card adds 4px, so
+    // `bottom:0` alone leaves the bar 28px above the visible edge.
+    expect(css).toContain('.dsm-trae-section .dsm-trae-usage .dsm-trae-models{margin-bottom:-28px}')
+    expect(css).toContain('.dsm-trae-section .dsm-trae-usage .dsm-trae-model-actions{position:sticky;bottom:-24px')
   })
 
   it('orders the sections account, models, capabilities, diagnostics', async () => {

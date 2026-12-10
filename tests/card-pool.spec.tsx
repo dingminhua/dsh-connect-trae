@@ -30,6 +30,7 @@ import * as React from 'react'
 import type { ReactElement } from 'react'
 import { AccountPool } from '../src/client/AccountPool.tsx'
 import { TRAE_CARD_CSS } from '../src/client/styles.ts'
+import { seriesLayoutCss } from '../src/client/series-layout.ts'
 import { withTraePoolAccount, withTraePoolAction } from '../src/status-paths.ts'
 import type { TraeSettingsKey } from '../src/client/locales.ts'
 import { zh } from '../src/client/locales.ts'
@@ -1190,6 +1191,33 @@ describe('the batch bar sits inside the member block', () => {
     const bar = /\.dsm-trae-pool-save-row\{([^}]*)\}/.exec(TRAE_CARD_CSS)
     expect(bar?.[1]).toContain('position:sticky')
     expect(bar?.[1]).toContain('bottom:0')
+  })
+
+  it('renders the save bar as the section\'s LAST child, so sticky can reach the page bottom', () => {
+    // The bug this pins: the activity log used to render AFTER the bar. A sticky
+    // element cannot slide past the bottom of its containing block, and the bar's
+    // containing block is the pool section — so the bar stopped at the section's
+    // own bottom edge, ~80px above the bottom of the scrolling column, and the log
+    // showed through the gap underneath the buttons. Order is the fix: with the
+    // log first, the section's bottom edge IS the page's bottom edge.
+    const { scope } = makeScope()
+    render(<>{renderPoolAndReturn(basePool({}), scope)}</>)
+    const section = poolSection()
+    const last = section.lastElementChild as HTMLElement
+    expect(last.classList.contains('dsm-trae-pool-save-row')).toBe(true)
+    const log = section.querySelector('.dsm-trae-pool-log') as HTMLElement
+    expect(log.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('offsets the bar and its containing block past the settings shell\'s bottom padding', () => {
+    // `bottom:0` resolves against the scroll column's content box, and the shell's
+    // `.options` column pads 24px below it; the pool section adds 4px of its own.
+    // Without both offsets the pinned bar floats 28px above the visible bottom
+    // edge. Scoped to the settings section: card and page surfaces have their own
+    // padding and their own rule.
+    const css = seriesLayoutCss('trae')
+    expect(css).toContain('.dsm-trae-section .dsm-trae-pool{margin-bottom:-28px}')
+    expect(css).toContain('.dsm-trae-section .dsm-trae-pool-save-row{bottom:-24px}')
   })
 })
 

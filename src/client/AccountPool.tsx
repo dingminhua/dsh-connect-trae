@@ -1040,31 +1040,35 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
         {saveError === undefined ? null : <p className="dsm-trae-pool-save-error" role="alert">{saveError}</p>}
         </div>
 
-        {/* Save bar OUTSIDE the preference box, on the line below it: the two
-            buttons apply to everything above, so they must not look like a row of
-            the box they would be the last row of. Deliberately the same bar the
-            models section ends with — one card, one way to save. */}
-        <div className="dsm-trae-pool-save-row">
-          <a
-            className="dsm-trae-usage-cheer"
-            href="https://github.com/dingminhua/dsh-connect-trae"
-            target="_blank"
-            rel="noreferrer noopener"
-          >
-            {t('row.cheer')}
-            <span className="dsm-trae-usage-cheer-star" aria-hidden="true">★</span>
-          </a>
-          <div className="dsm-trae-pool-save-buttons">
-            <button type="button" className="dsm-btn dsm-btn-outline" disabled={!dirty || busy !== undefined} onClick={discard}>{t('row.poolDiscard')}</button>
-            <button type="button" className="dsm-btn dsm-btn-primary" disabled={!dirty || busy !== undefined} onClick={() => { void save() }}>
-              {busy === 'save' ? t('row.poolSaving') : t('row.poolSaved')}
-            </button>
-          </div>
-        </div>
       </div>
 
-      {/* Activity log. */}
+      {/* Activity log. ABOVE the save bar, not below it — see the bar's note. */}
       <ActivityLog log={log} t={t} now={now} relativeAt={relativeAt} onClear={() => setLog([])} />
+
+      {/* Save bar: the LAST child of this section, on purpose.
+          `position:sticky` is confined to its containing block, so the bar can
+          only reach the bottom of the last block that holds it. With the activity
+          log rendered after it, that block ended ~80px above the scroll column's
+          bottom and the log showed through the gap under the bar — the bar looked
+          like it was floating rather than pinned. As the section's last child,
+          `bottom:0` finally means "the bottom of the page". */}
+      <div className="dsm-trae-pool-save-row">
+        <a
+          className="dsm-trae-usage-cheer"
+          href="https://github.com/dingminhua/dsh-connect-trae"
+          target="_blank"
+          rel="noreferrer noopener"
+        >
+          {t('row.cheer')}
+          <span className="dsm-trae-usage-cheer-star" aria-hidden="true">★</span>
+        </a>
+        <div className="dsm-trae-pool-save-buttons">
+          <button type="button" className="dsm-btn dsm-btn-outline" disabled={!dirty || busy !== undefined} onClick={discard}>{t('row.poolDiscard')}</button>
+          <button type="button" className="dsm-btn dsm-btn-primary" disabled={!dirty || busy !== undefined} onClick={() => { void save() }}>
+            {busy === 'save' ? t('row.poolSaving') : t('row.poolSaved')}
+          </button>
+        </div>
+      </div>
     </section>
   )
 }
