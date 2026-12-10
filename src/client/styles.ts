@@ -987,20 +987,6 @@ export const TRAE_CARD_CSS = `
  * `tests/composer-styles.spec.tsx` now asserts that every class this component
  * renders has a rule here, so a rule cannot go missing without a test failing.
  */
-export const ACCOUNT_SWITCH_CSS = `
-.dsm-trae-composer-account-switch{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:180px}
-.dsm-trae-composer-account-select{
-  appearance:none;min-width:0;max-width:168px;padding:2px 20px 2px 6px;
-  border:1px solid transparent;border-radius:6px;background:transparent;
-  color:var(--dsw-alias-label-secondary,#666);font-size:12px;line-height:18px;
-  white-space:nowrap;text-overflow:ellipsis;cursor:pointer;
-}
-.dsm-trae-composer-account-select:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}
-.dsm-trae-composer-account-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
-.dsm-trae-composer-account-select:disabled{opacity:.55;cursor:default}
-.dsm-trae-composer-account-error{color:var(--dsw-alias-danger,#d33);font-size:12px;font-weight:700}
-`
-
 export const COMPOSER_POINTS_CSS = `
 /* The readout is plain composer text 鈥?no border, no fill at rest. The padding
    is only the click target, invisible until the pointer arrives. */

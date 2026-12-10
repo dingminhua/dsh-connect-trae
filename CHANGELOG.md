@@ -1,16 +1,36 @@
 # Changelog
 
-## Unreleased
+## 4.19.17 (2026-12-10)
 
-### 修复：开启识图后积分读数消失
+### Fixes
+
+#### 开启识图后积分读数消失
 
 **症状。** 勾上识图（Vision Router）后，输入框旁的积分读数整个消失；关掉识图又回来。插件升级后也会复现。
 
-**根因。** 识图开启时 Vision Router 会把当前会话的 provider 切到 `<provider>-vision` 孪生路由（`trae` → `trae-vision`，`trae-global` → `trae-global-vision`）。积分读数是按 provider 归属的：`selectedProviderOf()` 原样返回 provider，`composerPointsRegionOf()` 再查 `TRAE_COMPOSER_PROVIDERS`——孪生名不在表里，返回 `undefined`，整个 gate 不渲染。不是用量接口或设置开关的问题，是归属判定落空。注意 `ComposerAccountSwitch.tsx` 也用了同一个 `selectedProviderOf()`，因此切账号路径同样受益。
+**根因。** 识图开启时 Vision Router 会把当前会话的 provider 切到 `<provider>-vision` 孪生路由（`trae` → `trae-vision`，`trae-global` → `trae-global-vision`）。积分读数是按 provider 归属的：`selectedProviderOf()` 原样返回 provider，`composerPointsRegionOf()` 再查 `TRAE_COMPOSER_PROVIDERS`——孪生名不在表里，返回 `undefined`，整个 gate 不渲染。不是用量接口或设置开关的问题，是归属判定落空。手动账号模式下的积分窗口账号切换也复用同一个 provider 判定，因此同样受益。
 
 **修法。** 在 `selectedProviderOf()` 里把 `<provider>-vision` 回剥到源路由，只剥一层、不递归（源路由本身可能以 `-vision` 结尾，重复剥会制造 `-vision-vision` 嵌套）。其余语义（next 优先于 lastUsed、空值/非字符串判无选择）不变。
 
 **测试。** `tests/composer-points.spec.tsx` 新增一条：两个孪生名分别解析回源路由，`-vision-vision` 只剥一层。变异验证：去掉回剥即变红。`pnpm run check` 绿，privacy 两道门禁通过。
+
+#### 没有免费模型时，不再连带禁用签到与删除（issue #114）
+
+**症状。** 账号池显示「本面板暂无免费模型」时，逐账号的「签到 +100」按钮也变灰；悬停仍显示
+「每日 100 积分」，说明签到本身可用，但按钮被另一个条件拦住。
+
+**根因。** `targetModelSource === 'none'` 被塞进了 MemberRow 的共享 `disabled` 标志，而该标志
+同时控制测试、删除、签到和成员勾选。没有免费模型只意味着「不能测速」，不应该让整行失去操作能力。
+
+**修法。** 共享 `disabled` 只表示忙碌或设置不可写；Test 按钮单独追加 `noTargetModel` 条件。
+签到、删除、成员勾选不再受免费模型是否存在影响。回归测试钉住：无模型时 Test 禁用，签到与删除
+仍可点；变异验证会把共享标志重新塞回 `noTargetModel`，断言随即变红。
+
+#### 手动账号切换移入积分窗口（issue #121 反馈）
+
+**改动。** 移除输入框工具栏上独立的切号下拉。账号池开启且「自动选择账号」关闭时，直接点击
+积分窗口里的账号行即可切换；窗口底部显示手动模式提示。自动选择开启时表格仍只读，避免出现
+“写了绑定但计费不变”的假控制。写入仍走共享 `accounts[panel]` 合并与回读验证。
 
 ## 4.19.16 (2026-12-10)
 

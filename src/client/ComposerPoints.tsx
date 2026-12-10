@@ -820,7 +820,7 @@ export function ComposerPoints(props: ComposerPointsProps) {
    * the saved binding, so while the pool is running the rows are a READOUT of
    * the balances, not a switch.
    */
-  const poolPicks = signedIn?.pool?.enabled === true
+  const poolPicks = signedIn?.pool?.enabled === true && signedIn.pool.autoSelect !== false
   /**
    * This panel's account pool, when the Host reports one.
    *
@@ -1108,7 +1108,9 @@ export function ComposerPoints(props: ComposerPointsProps) {
               manual picker. */}
           {poolPicks
             ? <p className="dsm-trae-composer-panel-note" role="status">{t('composer.poolPicks')}</p>
-            : null}
+            : signedIn?.pool?.enabled === true
+              ? <p className="dsm-trae-composer-panel-note" role="status">{t('composer.manualPoolPicks')}</p>
+              : null}
           {failed ? <p className="dsm-trae-composer-panel-error" role="status">{t('composer.refreshFailed')}</p> : null}
           {settingsFailed
             ? <p className="dsm-trae-composer-panel-error" role="status">{t('composer.openSettingsFailed')}</p>

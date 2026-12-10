@@ -152,7 +152,6 @@ describe('client entry activation on 0.1.7', () => {
         'conversation.composer.dock',
         'conversation.input.model.label',
         'conversation.input.right',
-        'conversation.input.right',
         'settings.section',
         'settings.section.icon',
       ])
@@ -242,7 +241,6 @@ describe('client entry activation on 0.1.7', () => {
       'conversation.composer.dock',
       'conversation.input.model.label',
       'conversation.input.right',
-      'conversation.input.right',
       'settings.section',
       'settings.section.icon',
     ])
@@ -299,7 +297,6 @@ describe('client entry activation on 0.1.7', () => {
     expect(slots.registrations.map(entry => entry.name).sort()).toEqual([
       'conversation.composer.dock',
       'conversation.input.right',
-      'conversation.input.right',
       'settings.section',
     ])
     // And the refusal was REPORTED rather than swallowed silently.
@@ -323,10 +320,10 @@ describe('client entry activation on 0.1.7', () => {
     // reads the switch as false and renders nothing, which is the correct
     // default for a host that cannot be asked. Losing the second seat here
     // would be invisible until a user picked it, so the count is asserted
-    // rather than left implied. The fifth is the model-picker label; the sixth is the manual account selector, which
+    // rather than left implied. The fifth is the model-picker label, which
     // needs no settings at all (it reads the usage route directly).
     const slots = ctx.get('slots') as unknown as Slots
-    expect(slots.registrations).toHaveLength(6)
+    expect(slots.registrations).toHaveLength(5)
     expect(errors).toHaveLength(0)
 
     spy.mockRestore()

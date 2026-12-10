@@ -281,6 +281,7 @@ export const en = {
   'composer.testTimedOut': 'Testing took too long and was given up on',
   'composer.refreshFailed': 'Could not refresh credits',
   'composer.poolPicks': 'The account pool is choosing the billing account — switch accounts in the settings page',
+  'composer.manualPoolPicks': 'Manual account mode: click an account to switch. The pool will not switch automatically.',
   'row.accountsRefreshed': 'Accounts refreshed: {count} found{selected}',
   'row.accountsSaved': 'bound to',
   'row.accountsKept': 'still bound to',
@@ -352,11 +353,6 @@ export const en = {
   'row.poolEnabledHint': 'When enabled, the plugin selects accounts automatically and tries another account after account rate limits, depleted credits or account failures. When disabled, select the account to use from the account list.',
   'row.poolAutoSelect': 'Choose accounts automatically',
   'row.poolAutoSelectHint': 'When off, requests use only the saved account and never fail over. You can switch that account from the composer toolbar.',
-  'row.poolManualAccount': 'Switch Trae account',
-  'row.poolManualAccountHint': 'Manual pool mode: choose the account used by the next request.',
-  'row.poolManualAccountPlaceholder': 'Select an account',
-  'row.poolManualAccountFailed': 'Could not switch account: {message}',
-  'row.settingsWriteRefused': 'The Host refused the setting write.',
   'row.poolCurrentHeader': 'Billing now: {account}',
   // The running mode, stated on the switch's own line. Read from the SAVED
   // switch, never the draft: the switch already shows the pending edit and the
@@ -776,6 +772,7 @@ export const zh: Record<TraeSettingsKey, string> = {
   'composer.testTimedOut': '测速用时过长，已放弃',
   'composer.refreshFailed': '积分刷新失败',
   'composer.poolPicks': '账号池正在挑选计费账号——手动切换账号请到设置页',
+  'composer.manualPoolPicks': '手动账号模式：点击账号即可切换，账号池不会自动换号。',
   'row.accountsRefreshed': '已刷新账号：找到 {count} 个账号{selected}',
   'row.accountsSaved': '已绑定',
   'row.accountsKept': '仍绑定',
@@ -845,11 +842,6 @@ export const zh: Record<TraeSettingsKey, string> = {
   'row.poolEnabledHint': '开启后，插件自动选择账号；遇到账号限流、积分耗尽或账号故障时尝试换号。关闭后，请从账号列表中选择要使用的账号。',
   'row.poolAutoSelect': '自动选择账号',
   'row.poolAutoSelectHint': '关闭后，请求只使用已绑定账号，不会自动换号；可在输入框工具栏手动切换账号。',
-  'row.poolManualAccount': '切换 Trae 账号',
-  'row.poolManualAccountHint': '手动账号池模式：选择下一次请求使用的账号。',
-  'row.poolManualAccountPlaceholder': '选择账号',
-  'row.poolManualAccountFailed': '切换账号失败：{message}',
-  'row.settingsWriteRefused': '宿主拒绝了设置写入。',
   'row.poolCurrentHeader': '当前计费：{account}',
   // 运行中的模式，写在开关自己那一行。读的是**已保存**的开关，不是草稿：
   // 开关本身显示待保存的编辑（旁边的「未保存」胶囊说明这件事），所以这枚

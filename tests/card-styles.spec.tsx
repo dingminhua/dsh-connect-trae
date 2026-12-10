@@ -281,9 +281,8 @@ describe('the stylesheet cannot be silently dead', () => {
     // A leftover expression statement is a fragment of the truncated literal.
     expect(strays.map(st => ts.SyntaxKind[st.kind])).toEqual([])
     // The veil CSS lives INSIDE the TRAE_CARD_CSS literal, so the healthy count
-    // stays at 3 with the veil and the composer account selector shipped.
-    // Anything else is a truncation.
-    expect(sf.statements.filter(ts.isVariableStatement).length).toBe(3)
+    // stays at 2 even with the veil shipped. Anything else is a truncation.
+    expect(sf.statements.filter(ts.isVariableStatement).length).toBe(2)
     expect(sf.statements.filter(ts.isImportDeclaration).map(st => st.moduleSpecifier.getText(sf))).toEqual(["'./series-layout.ts'"])
   })
 

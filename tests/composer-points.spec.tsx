@@ -921,7 +921,7 @@ describe('issue #95: one account, one number, one read', () => {
    * and the per-account table (what the panel's rows show) must not be able to
    * disagree about the account they share.
    */
-  function stubDivergent(options: { usageGeneral: number; tableGeneral: number; accountId?: string; pool?: boolean; billingNow?: string }): { calls: string[] } {
+  function stubDivergent(options: { usageGeneral: number; tableGeneral: number; accountId?: string; pool?: boolean; autoSelect?: boolean; billingNow?: string }): { calls: string[] } {
     const calls: string[] = []
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
       const url = String(input)
@@ -939,6 +939,7 @@ describe('issue #95: one account, one number, one read', () => {
               ? {
                   pool: {
                     enabled: true,
+                    ...(options.autoSelect === undefined ? {} : { autoSelect: options.autoSelect }),
                     accounts: [
                       { accountId: 'account-1', accountName: 'demo-user', current: options.billingNow !== 'account-2' },
                       { accountId: 'account-2', accountName: 'Backup', current: options.billingNow === 'account-2' },
@@ -1095,6 +1096,31 @@ describe('issue #95: one account, one number, one read', () => {
     expect(rowOf('Backup').className).toContain('dsm-trae-composer-panel-row-current')
     expect(rowOf('demo-user').className).not.toContain('dsm-trae-composer-panel-row-current')
     expect(rowOf('Backup').textContent).toContain('3,400')
+  })
+
+  it('offers account switching inside the panel when the pool is manual (issue #121)', async () => {
+    // The owner asked not to add a toolbar button: manual mode reuses the table
+    // that is already on screen. A click writes the same binding the settings
+    // card writes, and the Host's manual-mode guard prevents later failover.
+    stubDivergent({ usageGeneral: 3400, tableGeneral: 3400, pool: true, autoSelect: false, billingNow: 'account-1' })
+    const holder = makeScope(true, { accounts: { cn: 'account-1', ai: 'keep-me' } })
+    render(
+      <ComposerPointsGate
+        t={t}
+        settingsScope={holder.scope as never}
+        useProjection={() => ({ lastUsed: { provider: 'trae' } })}
+      />,
+    )
+    await openPanel()
+
+    const switches = screen.getAllByRole('button', { name: /composer\.switchTo/ }) as HTMLButtonElement[]
+    expect(switches).toHaveLength(2)
+    const other = switches.find(button => button.disabled === false)
+    if (other === undefined) throw new Error('expected a switchable account row')
+    fireEvent.click(other)
+    await waitFor(() => { expect(holder.writes).toHaveLength(1) })
+    expect(holder.writes[0]).toMatchObject({ field: 'accounts', value: { cn: 'account-2', ai: 'keep-me' } })
+    expect(screen.getByText(/composer\.manualPoolPicks/)).toBeTruthy()
   })
 
   it('does not offer an account switch while the pool is choosing', async () => {

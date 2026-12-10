@@ -1339,6 +1339,25 @@ describe('a refused pool test', () => {
  * row button stayed enabled and every click was a guaranteed 409. A control
  * whose only outcome is a failure should not be clickable.
  */
+describe('no test model must not disable check-in or delete (issue #114)', () => {
+  it('disables only Test when the panel has no free model', () => {
+    const { scope } = makeScope(pooledInitial({ enabled: true, memberAccountIds: ['acc-a'] }))
+    render(<AccountPool
+      panel="cn"
+      pool={basePool({ checkinSupported: true, deleteSupported: true, targetModelSource: 'none' })}
+      models={MODELS}
+      t={t}
+      settingsScope={scope}
+      claims={{ 'acc-a': { label: '签到 +100', disabled: false, busy: false, claimable: true, title: '每日 100 积分' } }}
+      onClaim={() => {}}
+    />)
+    const row = poolRow('AccA')
+    expect((within(row).getByRole('button', { name: '签到 +100' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((within(row).getByRole('button', { name: 'row.poolRowDeleteAria:{"accountName":"AccA"}' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((within(row).getByRole('button', { name: 'row.poolRowTest' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+})
+
 describe('the per-row test button when no model is testable', () => {
   it('is disabled, and says why, when the panel has no free model', async () => {
     const { scope } = makeScope(pooledInitial({ enabled: true, memberAccountIds: ['acc-a'] }))

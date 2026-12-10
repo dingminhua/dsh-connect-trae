@@ -876,11 +876,11 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
               onToggle={() => { toggleMember(account.accountId) }}
               onTest={() => { void runSingleTest(account) }}
               t={t}
-              // `targetModelSource === 'none'` matters here for the same reason
-              // the batch button checks it: a panel with no testable model makes
-              // every click a guaranteed 409. Leaving the row button enabled
-              // offered a control whose only outcome was that refusal.
-              disabled={busy !== undefined || !writable || pool.targetModelSource === 'none'}
+              // Only Test depends on a target model. Check-in and Delete do not:
+              // folding `targetModelSource === 'none'` into this shared flag
+              // disabled every row action on panels with no free model, including
+              // an otherwise claimable `签到 +100` button (issue #114).
+              disabled={busy !== undefined || !writable}
               deleting={deletingIds.has(account.accountId)}
               onDelete={() => { void deleteAccount(account) }}
               canDelete={pool.deleteSupported === true}
@@ -1144,8 +1144,8 @@ interface MemberRowProps {
   poolModelId: string
   /**
    * The panel has no model a test could probe with (`targetModelSource ===
-   * 'none'`). Only used to explain the disabled Test button; the disabling
-   * itself comes through `disabled`.
+   * 'none'). Disables only the Test button; check-in, membership and deletion
+   * remain governed by `disabled`.
    */
   noTargetModel?: boolean
   detail?: TraePoolRowDetail | undefined
@@ -1321,7 +1321,7 @@ function MemberRow({ account, models, rows, checked, onToggle, onTest, t, disabl
         <button
           type="button"
           className="dsm-btn dsm-btn-outline"
-          disabled={disabled || hasCopy === false}
+          disabled={disabled || hasCopy === false || noTargetModel}
           title={hasCopy === false ? t('row.poolNoCopyTestHint') : (noTargetModel ? t('row.poolTargetNoneHint') : undefined)}
           onClick={onTest}
         >{t('row.poolRowTest')}</button>

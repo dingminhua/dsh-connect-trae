@@ -27,8 +27,6 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { TraeUsageCard } from './TraeUsageCard.tsx'
-import { ComposerAccountSwitch } from './ComposerAccountSwitch.tsx'
-import type { ComposerAccountSwitchProps } from './ComposerAccountSwitch.tsx'
 import { ComposerPointsGate } from './ComposerPointsGate.tsx'
 import type { ComposerPointsGateProps } from './ComposerPointsGate.tsx'
 import { TRAE_SETTINGS_ID, openPluginSettingsPage } from './settings-route.ts'
@@ -499,18 +497,6 @@ export function apply(ctx: ClientContext): void {
     // migration, and the `stats` seat is untouched.
     registerPointsSlot('conversation.input.right', 'dsh-connect-trae-composer-points', 4, 'composer')
 
-    // Manual account selection lives in the same composer row, but has its own
-    // gate: it is independent of the credit-readout switch and renders only
-    // while this panel's pool is enabled with automatic selection OFF (#121).
-    registerSlotEntry(ctx, 'conversation.input.right#dsh-connect-trae-account-switch', 'conversation.input.right', () => (ctx.slots as unknown as {
-      register(options: { name: string; id: string; order: number; locale: string; inject: () => ComposerAccountSwitchProps }, component: unknown): () => void
-    }).register({
-      name: 'conversation.input.right',
-      id: 'dsh-connect-trae-account-switch',
-      order: 3,
-      locale: namespace,
-      inject: () => ({ t, settingsScope }),
-    }, ComposerAccountSwitch), 'account switch slot')
     // The ambient dock below the composer card, where the shell renders its own
     // round/step/token pills. `order: 10` places this readout AFTER those pills
     // (the shell's own statistics register at 0), so the shipped figures stay
