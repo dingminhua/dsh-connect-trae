@@ -152,6 +152,7 @@ describe('client entry activation on 0.1.7', () => {
         'conversation.composer.dock',
         'conversation.input.model.label',
         'conversation.input.right',
+        'conversation.input.right',
         'settings.section',
         'settings.section.icon',
       ])
@@ -163,7 +164,7 @@ describe('client entry activation on 0.1.7', () => {
     // registry takes it as. Scoped to the two credit seats on purpose: the
     // model-label slot is a third `conversation.*` registration with no id.
     const pointSlots = slots.registrations.filter(entry =>
-      entry.name === 'conversation.input.right' || entry.name === 'conversation.composer.dock')
+      entry.key === 'dsh-connect-trae-composer-points' || entry.key === 'dsh-connect-trae-stats-points')
     expect(pointSlots.map(entry => entry.key)).toEqual(['dsh-connect-trae-composer-points', 'dsh-connect-trae-stats-points'])
     expect(forms.requested).toEqual(['dsh-connect-trae'])
     expect(errors).toHaveLength(0)
@@ -241,6 +242,7 @@ describe('client entry activation on 0.1.7', () => {
       'conversation.composer.dock',
       'conversation.input.model.label',
       'conversation.input.right',
+      'conversation.input.right',
       'settings.section',
       'settings.section.icon',
     ])
@@ -297,6 +299,7 @@ describe('client entry activation on 0.1.7', () => {
     expect(slots.registrations.map(entry => entry.name).sort()).toEqual([
       'conversation.composer.dock',
       'conversation.input.right',
+      'conversation.input.right',
       'settings.section',
     ])
     // And the refusal was REPORTED rather than swallowed silently.
@@ -320,10 +323,10 @@ describe('client entry activation on 0.1.7', () => {
     // reads the switch as false and renders nothing, which is the correct
     // default for a host that cannot be asked. Losing the second seat here
     // would be invisible until a user picked it, so the count is asserted
-    // rather than left implied. The fifth is the model-picker label, which
+    // rather than left implied. The fifth is the model-picker label; the sixth is the manual account selector, which
     // needs no settings at all (it reads the usage route directly).
     const slots = ctx.get('slots') as unknown as Slots
-    expect(slots.registrations).toHaveLength(5)
+    expect(slots.registrations).toHaveLength(6)
     expect(errors).toHaveLength(0)
 
     spy.mockRestore()

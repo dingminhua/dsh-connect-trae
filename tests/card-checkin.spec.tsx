@@ -205,6 +205,38 @@ describe('TraeUsageCard daily check-in', () => {
     expect(within(spentRow).getByText('row.poolDeviceUsed')).toBeTruthy()
   })
 
+  it('keeps per-account check-in enabled when the status pool section is absent (issue #114)', async () => {
+    // Regression: the preference used to live only inside `status.pool`, which is
+    // absent on a signed-out document. The row still loaded `didCheckedIn` from
+    // its own status, so the card applied the SHARED-device gate and greyed out a
+    // button that the per-account device id could actually claim.
+    stubFetch(
+      usageDocument(),
+      { id: 'account-1', checkin: { checkedIn: false, didCheckedIn: true, credits: 150, enabled: true } },
+    )
+    // The status document can omit `pool` (assembly is best-effort), but the
+    // saved setting is still authoritative and available through configForms.
+    const { scope } = makeScope({ regions: { cn: { pool: { perAccountCheckinDevice: true } } } })
+    await renderOpen(scope)
+
+    expect(rowCheckin('demo-user').disabled).toBe(false)
+  })
+
+  it('lets an explicit saved false override a stale status preference (issue #114)', async () => {
+    // Settings are authoritative. An in-flight usage response written before the
+    // user turned per-account devices OFF must not keep bypassing the shared
+    // device gate after the false setting has landed.
+    stubFetch(
+      usageDocument({ perAccountCheckinDevice: true }),
+      { id: 'account-1', checkin: { checkedIn: false, didCheckedIn: true, credits: 150, enabled: true } },
+    )
+    const { scope } = makeScope({ regions: { cn: { pool: { perAccountCheckinDevice: false } } } })
+    await renderOpen(scope)
+
+    expect(within(accountRow('demo-user')).queryByRole('button', { name: /row\.checkin/ })).toBeNull()
+    expect(within(accountRow('demo-user')).getByText('row.poolDeviceUsed')).toBeTruthy()
+  })
+
   it('does not call a device-spent day "claimed today"', async () => {
     // Measured 2026-09-26: `did_checked_in` is keyed on the DEVICE
     // (`x-device-id`), not on the account. After switching accounts on one

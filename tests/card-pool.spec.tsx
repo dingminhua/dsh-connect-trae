@@ -77,7 +77,7 @@ function makeScope(initial: Record<string, unknown> = {}, writable = true) {
  * shape `nextRegionPool` returns): a per-panel (`cn`) slot holding `pool`.
  * `cnSlotPool` is the saved `TraePoolPreferences` for the cn panel.
  */
-function regionsOf(cnSlotPool: { enabled?: boolean; targetModelId?: string; memberAccountIds?: string[]; probeInputTokens?: number; perAccountCheckinDevice?: boolean }): Record<string, unknown> {
+function regionsOf(cnSlotPool: { enabled?: boolean; autoSelect?: boolean; targetModelId?: string; memberAccountIds?: string[]; probeInputTokens?: number; perAccountCheckinDevice?: boolean }): Record<string, unknown> {
   return {
     regions: {
       cn: { pool: cnSlotPool },
@@ -89,7 +89,7 @@ function regionsOf(cnSlotPool: { enabled?: boolean; targetModelId?: string; memb
 
 /** A settings document whose cn panel already saved a pool membership. */
 function pooledInitial(
-  poolPrefs: { enabled: boolean; targetModelId?: string; memberAccountIds: string[]; probeInputTokens?: number; perAccountCheckinDevice?: boolean },
+  poolPrefs: { enabled: boolean; autoSelect?: boolean; targetModelId?: string; memberAccountIds: string[]; probeInputTokens?: number; perAccountCheckinDevice?: boolean },
 ): Record<string, unknown> {
   return regionsOf({ ...poolPrefs })
 }
@@ -101,6 +101,7 @@ const MODELS: TraeWebModel[] = [
 
 interface PoolOverride {
   enabled?: boolean
+  autoSelect?: boolean
   checkinSupported?: boolean
   deleteSupported?: boolean
   probeInputTokens?: number
@@ -140,6 +141,7 @@ function basePool(overrides: PoolOverride = {}): TraeWebPool {
   ]
   return {
     enabled: overrides.enabled ?? true,
+    ...(overrides.autoSelect === undefined ? {} : { autoSelect: overrides.autoSelect }),
     checkinSupported: overrides.checkinSupported ?? true,
     ...(overrides.deleteSupported === undefined ? {} : { deleteSupported: overrides.deleteSupported }),
     ...(overrides.copies === undefined ? {} : { copies: overrides.copies }),
@@ -232,6 +234,29 @@ function saveButton(): HTMLButtonElement {
 function clearTargetButton(): HTMLButtonElement {
   return within(poolSection()).getByRole('button', { name: 'row.poolTargetStaleClear' }) as HTMLButtonElement
 }
+
+describe('manual account mode switch (issue #121)', () => {
+  it('saves autoSelect=false without losing pool membership', async () => {
+    const { scope, calls } = makeScope(regionsOf({ enabled: true, autoSelect: true, memberAccountIds: ['acc-a'] }))
+    renderPool(basePool({ autoSelect: true, memberAccountIds: ['acc-a'] }), scope)
+    const toggle = within(poolSection()).getByRole('checkbox', { name: 'row.poolAutoSelect' }) as HTMLInputElement
+    fireEvent.click(toggle)
+    expect(toggle.checked).toBe(false)
+    expect(saveButton().disabled).toBe(false)
+    fireEvent.click(saveButton())
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(() => { expect(calls.some(call => call.field === 'regions')).toBe(true) })
+    const regions = (scope.getSnapshot().value as { regions?: Record<string, { pool?: Record<string, unknown> }> }).regions
+    const pool = regions?.['cn']?.pool
+    expect(pool).toMatchObject({ enabled: true, autoSelect: false, memberAccountIds: ['acc-a'] })
+  })
+
+  it('hides the switch when the running Host does not advertise the field', () => {
+    const { scope } = makeScope(regionsOf({ enabled: true, memberAccountIds: ['acc-a'] }))
+    renderPool(basePool(), scope)
+    expect(within(poolSection()).queryByRole('checkbox', { name: 'row.poolAutoSelect' })).toBeNull()
+  })
+})
 
 describe('the save bar uses the card\'s normal button size', () => {
   it('is not caught by the rule that shrinks the tiny in-row buttons', () => {

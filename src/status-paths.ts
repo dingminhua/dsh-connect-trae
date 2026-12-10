@@ -284,6 +284,8 @@ export interface TraeWebPoolAccount {
  * card must render "no free model" rather than silently substituting a paid one.
  */
 export interface TraeWebPool {
+  /** Whether automatic account choice/failover is on (absent = older Host). */
+  autoSelect?: boolean
   autoCheckinState?: { done: number; deviceBlocked: boolean; failures: number }
   autoCheckin?: boolean
   /**
@@ -465,6 +467,12 @@ export interface TraeWebPoolDeleteAnswer {
  * slot must still load, and a missing `enabled` means OFF rather than ON.
  */
 export interface TraePoolPreferences {
+  /**
+   * Whether the pool automatically chooses and fails over between accounts.
+   * Default ON for backward compatibility. When false, only the saved binding
+   * is billed; the composer can still switch that binding manually (#121).
+   */
+  autoSelect?: boolean
   /** 保存后启用国内个人账号池的每日自动签到。 */
   autoCheckin?: boolean
   /** Whether this panel bills through the pool at all. Default OFF. */
@@ -1118,6 +1126,22 @@ function regionSlotOf(value: unknown, panel: TraePanel): Record<string, unknown>
 }
 
 /**
+ * Whether this panel's saved pool gives each account its own check-in device id.
+ *
+ * The card reads this from the settings mirror as well as the status document:
+ * `pool` is a best-effort section and may be absent even while the account rows
+ * (and their check-in state) render. Forgetting the preference then applies the
+ * shared-device gate to per-account devices and greys out claimable rows (#114).
+ */
+export function regionPerAccountCheckinDeviceOf(value: unknown, panel: TraePanel): boolean | undefined {
+  const pool = regionSlotOf(value, panel)['pool']
+  const unwrapped = unwrapVolatile(pool)
+  if (typeof unwrapped !== 'object' || unwrapped === null || Array.isArray(unwrapped)) return undefined
+  const saved = (unwrapped as Record<string, unknown>)['perAccountCheckinDevice']
+  return typeof saved === 'boolean' ? saved : undefined
+}
+
+/**
  * Whether one region's provider is switched on. Opt-out semantics: only an
  * explicit `false` disables it, so a config written before this switch existed
  * (and the pre-region-split flat fields, which never carry `enabled`) keep both
@@ -1495,6 +1519,12 @@ export type TraeWebUsage =
   | {
     status: 'signed-out'
     accounts: readonly TraeWebAccount[]
+    /**
+     * Whether each account uses its own derived check-in device id (issue #114).
+     * Present independently of `pool`: an expired bound account makes this
+     * document signed-out, but the remaining rows can still be claimable.
+     */
+    perAccountCheckinDevice?: boolean
     message?: string
     searched?: readonly TraeWebSearchPath[]
     /**
@@ -1519,6 +1549,8 @@ export type TraeWebUsage =
   }
   | {
     status: 'signed-in'
+    /** See the signed-out shape: independent of whether `pool` assembled. */
+    perAccountCheckinDevice?: boolean
     accountId: string
     accountName: string
     tokenExpiresAtMs: number

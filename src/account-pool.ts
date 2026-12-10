@@ -28,7 +28,7 @@
 
 import type { TraeModelInfo } from './catalog.ts'
 import type { TraePanel } from './region.ts'
-import type { TraeWebCreditExpiry } from './status-paths.ts'
+import type { TraePoolPreferences, TraeWebCreditExpiry } from './status-paths.ts'
 
 /**
  * Which of the pool's writers produced a measurement.
@@ -208,6 +208,15 @@ export type TraePoolExclusion =
   | 'not-found'
   | 'unavailable'
   | 'failed'
+
+/**
+ * Automatic account choice is opt-out: old profiles never carried the field and
+ * must keep the pool's existing behaviour. Only an explicit `false` pins billing
+ * to the user's saved account (#121).
+ */
+export function poolAutoSelectionEnabled(preferences: Pick<TraePoolPreferences, 'autoSelect'>): boolean {
+  return preferences.autoSelect !== false
+}
 
 /** One ranked account: its score, and whether it can serve right now. */
 export interface TraePoolRanked {

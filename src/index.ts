@@ -68,7 +68,7 @@ import { MAX_PROBE_INPUT_TOKENS, probeBody, probeModelsSequentially, probeOneMod
 import { TraeUsageClient } from './usage.ts'
 import { registerTraeUsageRoute, toCheckin, toCredits, type TraePoolCheckinState, type TraePoolDeps } from './web-status.ts'
 import type { TraePoolPreferences, TraeRefreshIntervalMinutes } from './status-paths.ts'
-import { billableMembers, effectiveMembersOf, pickAccount, poolCreditsOf, poolKeyOfPanel, rankPool, resolveTargetModel } from './account-pool.ts'
+import { poolAutoSelectionEnabled, billableMembers, effectiveMembersOf, pickAccount, poolCreditsOf, poolKeyOfPanel, rankPool, resolveTargetModel } from './account-pool.ts'
 import type { TraePoolCredits, TraePoolMember, TraePoolOutcome, TraePoolProbe } from './account-pool.ts'
 import { checkinAllAccounts, probeUpdatesOf, testAllAccounts, type TraePoolRunnerDeps } from './account-pool-run.ts'
 import type { TraePoolCheckinRow, TraePoolTestRow } from './account-pool-run.ts'
@@ -621,6 +621,7 @@ const regionStateConfig = z.object({
   // is a fixed minimal chat — offering a size selector here would promise a
   // measurement the probe does not make.
   pool: z.object({
+    autoSelect: z.boolean().default(true).description('自动选择账号并在失败时换号。关闭后只使用已绑定账号，可在输入框工具栏手动切换。'),
     autoCheckin: z.boolean().default(false).description('每日自动签到：仅国内个人账号，遵守设备每日奖励限制。'),
     enabled: z.boolean().default(false).description('账号池：打开后本面板由池中可用账号轮流计费（关闭时按下面的绑定账号）'),
     targetModelId: z.string().default('').description('账号池测速使用的模型 id（留空 = 自动选择免费模型）'),
@@ -1824,8 +1825,9 @@ export function apply(ctx: Context, config: Config): void {
    */
   async function applyPoolSelection(panel: TraePanel): Promise<string | undefined> {
     const store = stacks[panel].store
-    if (poolPreferencesOf(panel).enabled !== true) {
-      // Switching the pool off must restore the user's own choice immediately,
+    if (poolPreferencesOf(panel).enabled !== true || !poolAutoSelectionEnabled(poolPreferencesOf(panel))) {
+      // Switching the pool off — or pinning it to the saved account — must
+      // restore the user's own choice immediately,
       // with no rebind: clearing the override IS the undo.
       store.setRotatedAccount(undefined)
       return undefined
@@ -1855,6 +1857,9 @@ export function apply(ctx: Context, config: Config): void {
     panel: TraePanel,
     tried: readonly string[],
   ): Promise<{ accountId: string; client: TraeUpstreamClient } | undefined> {
+    // Manual mode means manual: a failed bound account is reported, never
+    // silently replaced by another account (#121).
+    if (!poolAutoSelectionEnabled(poolPreferencesOf(panel))) return undefined
     const next = pickAccount(await poolBillableMembers(panel, tried), Date.now())
     if (next === undefined) return undefined
     const stack = stacks[panel]
@@ -1900,7 +1905,7 @@ export function apply(ctx: Context, config: Config): void {
    * ran out of attempts, not out of accounts.
    */
   async function poolShortfallOf(panel: TraePanel, tried: readonly string[]): Promise<string | undefined> {
-    if (poolPreferencesOf(panel).enabled !== true) return undefined
+    if (poolPreferencesOf(panel).enabled !== true || !poolAutoSelectionEnabled(poolPreferencesOf(panel))) return undefined
     let members: readonly TraePoolMember[]
     let remaining: readonly TraePoolMember[]
     try {

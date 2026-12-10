@@ -277,6 +277,21 @@ describe('traeWebUsage', () => {
     expect(result).toMatchObject({ status: 'signed-out', message: 'expired selected account', accounts: [{ id: fixtureAccountId }] })
   })
 
+  it('keeps the per-account check-in device preference on a signed-out document (issue #114)', async () => {
+    // The bound account can be expired while the OTHER local accounts still have
+    // usable check-in state. The signed-out shape deliberately omits `pool`, but
+    // the card still needs this preference: without it a device-wide `didCheckedIn`
+    // disables every row even though each account has its own derived device id.
+    const deps = makeRoute()
+    const base = deps.store('cn')
+    deps.store = () => Object.assign(Object.create(base) as typeof base, {
+      resolve: async () => { throw new Error('expired selected account') },
+    })
+    deps.pool = { preferences: () => ({ perAccountCheckinDevice: true }) } as unknown as TraePoolDeps
+    const result = await traeWebUsage(deps, 'cn')
+    expect(result).toMatchObject({ status: 'signed-out', perAccountCheckinDevice: true })
+  })
+
   it('degrades a failing credit fetch to creditsError', async () => {
     const fetchImpl = async () => { throw new Error('network down') }
     const deps = makeRoute({ fetchImpl })

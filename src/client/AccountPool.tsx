@@ -239,6 +239,7 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
     const base = regionPoolOf(settingsScope?.getSnapshot().value, panel)
     return {
       enabled: base.enabled === true,
+      autoSelect: base.autoSelect !== false,
       autoCheckin: base.autoCheckin === true,
       targetModelId: base.targetModelId ?? pool.targetModelId ?? pool.staleTargetModelId ?? '',
       memberAccountIds: [...(base.memberAccountIds ?? [])],
@@ -268,9 +269,13 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
    */
   const perAccountDeviceSupported = typeof pool.perAccountCheckinDevice === 'boolean'
 
+  /** Same Host/client clock rule as the other pool switches (#121). */
+  const autoSelectSupported = typeof pool.autoSelect === 'boolean'
+
   // The draft the user edits. The membership checkbox binds HERE (NON-NEGOTIABLE
   // #4), never to `account.member`.
   const [enabled, setEnabled] = useState(saved.enabled)
+  const [autoSelect, setAutoSelect] = useState(saved.autoSelect)
   const [autoCheckin, setAutoCheckin] = useState(saved.autoCheckin)
   const [targetModelId, setTargetModelId] = useState(saved.targetModelId ?? '')
   const [probeInputTokens, setProbeInputTokens] = useState(saved.probeInputTokens)
@@ -332,6 +337,7 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
 
   // Dirty compares enabled / targetModelId / membership ids ORDER-INSENSITIVELY (#3).
   const dirty = enabled !== saved.enabled
+    || (autoSelectSupported && autoSelect !== saved.autoSelect)
     || autoCheckin !== saved.autoCheckin
     || (targetModelId ?? '') !== (saved.targetModelId ?? '')
     || (probeSupported && probeInputTokens !== saved.probeInputTokens)
@@ -347,12 +353,13 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
   // still editing but has not saved.
   useEffect(() => { setAutoCheckin(saved.autoCheckin) }, [panel, saved.autoCheckin])
   const savedMemberKey = useMemo(() => [...(saved.memberAccountIds ?? [])].sort().join('\u0000'), [saved])
-  useEffect(() => { setEnabled(saved.enabled) }, [panel, saved.enabled]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setEnabled(saved.enabled) }, [panel, saved.enabled])
+  useEffect(() => { setAutoSelect(saved.autoSelect) }, [panel, saved.autoSelect]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setTargetModelId(saved.targetModelId ?? '') }, [panel, saved.targetModelId]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setProbeInputTokens(saved.probeInputTokens) }, [panel, saved.probeInputTokens]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setPerAccountCheckinDevice(saved.perAccountCheckinDevice) }, [panel, saved.perAccountCheckinDevice]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setSelected(new Set(saved.memberAccountIds ?? [])) }, [panel, savedMemberKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  const savedKey = useMemo(() => `${panel}:${saved.enabled}:${saved.targetModelId ?? ''}:${saved.probeInputTokens}:${saved.perAccountCheckinDevice}:${savedMemberKey}`, [panel, saved.enabled, saved.targetModelId, saved.probeInputTokens, saved.perAccountCheckinDevice, savedMemberKey])
+  const savedKey = useMemo(() => `${panel}:${saved.enabled}:${saved.autoSelect}:${saved.targetModelId ?? ''}:${saved.probeInputTokens}:${saved.perAccountCheckinDevice}:${savedMemberKey}`, [panel, saved.enabled, saved.autoSelect, saved.targetModelId, saved.probeInputTokens, saved.perAccountCheckinDevice, savedMemberKey])
   useEffect(() => { setSaveError(undefined) }, [savedKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggleMember = (accountId: string) => {
@@ -371,6 +378,7 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
 
   const discard = () => {
     setEnabled(saved.enabled)
+    setAutoSelect(saved.autoSelect)
     setAutoCheckin(saved.autoCheckin)
     setTargetModelId(saved.targetModelId ?? '')
     setProbeInputTokens(saved.probeInputTokens)
@@ -388,6 +396,7 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
     try {
       const next: TraePoolPreferences = {
         enabled,
+        ...(autoSelectSupported ? { autoSelect } : {}),
         autoCheckin,
         ...(targetModelId === '' ? {} : { targetModelId }),
         memberAccountIds: [...selected],
@@ -401,6 +410,7 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
         readBack => {
           const readPool = regionPoolOf(readBack, panel)
           return readPool.autoCheckin === next.autoCheckin
+            && (!autoSelectSupported || (readPool.autoSelect !== false) === autoSelect)
             && readPool.enabled === (next.enabled ?? false)
             && sameIds(readPool.memberAccountIds, next.memberAccountIds)
             && (readPool.targetModelId ?? '') === (next.targetModelId ?? '')
@@ -733,6 +743,20 @@ export function AccountPool({ panel, pool, models, t, settingsScope, onChanged, 
             switch at the bottom of the page as well, which read as a developer
             note that had leaked into the card. */}
         <p className="dsm-trae-pool-note">{t('row.poolEnabledHint')} {t('row.poolFailoverHint')}</p>
+        {autoSelectSupported ? <div className="dsm-trae-pool-set">
+          <span className="dsm-trae-pool-set-copy">
+            <b>{t('row.poolAutoSelect')}</b>
+            <span>{t('row.poolAutoSelectHint')}</span>
+          </span>
+          <span className="dsm-trae-pool-set-ctl">
+            <label className="dsm-trae-switch dsm-trae-switch-pill">
+              <input type="checkbox" checked={autoSelect}
+                disabled={busy !== undefined || !writable}
+                aria-label={t('row.poolAutoSelect')}
+                onChange={event => { setAutoSelect(event.target.checked) }} />
+            </label>
+          </span>
+        </div> : null}
         {panel === 'cn' && pool.checkinSupported && typeof pool.autoCheckin === 'boolean' ? <div className="dsm-trae-pool-auto-checkin">
           <div className="dsm-trae-pool-modebar-row">
             <label className="dsm-trae-switch dsm-trae-switch-pill">

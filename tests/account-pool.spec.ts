@@ -12,6 +12,7 @@ import {
   outcomeIsModelScoped,
   outcomeOfVerdict,
   pickAccount,
+  poolAutoSelectionEnabled,
   pickFreeModel,
   poolCreditsOf,
   poolKeyOfPanel,
@@ -54,6 +55,16 @@ function member(
 function probe(overrides: Partial<TraePoolProbe> & Pick<TraePoolProbe, 'outcome'>): TraePoolProbe {
   return { atMs: NOW, ...overrides }
 }
+
+describe('poolAutoSelectionEnabled', () => {
+  it('defaults ON for profiles written before the switch existed', () => {
+    expect(poolAutoSelectionEnabled({})).toBe(true)
+  })
+  it('is OFF only when explicitly disabled', () => {
+    expect(poolAutoSelectionEnabled({ autoSelect: false })).toBe(false)
+    expect(poolAutoSelectionEnabled({ autoSelect: true })).toBe(true)
+  })
+})
 
 describe('exclusionOf', () => {
   it('keeps an untested account a candidate', () => {

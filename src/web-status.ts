@@ -689,6 +689,14 @@ export async function traeWebUsage(
   const unsupportedRegion: TraeWebUnsupportedRegion | undefined = firstUnsupported === undefined
     ? undefined
     : { region: firstUnsupported.region, accounts: unsupported.map(item => item.accountName) }
+  // This preference belongs to the CHECK-IN rows, not to the bound account.
+  // Read it before the signed-out branch: an expired binding must not make the
+  // card forget that every row has its own device id (issue #114). A broken pool
+  // preference read degrades to the shared-device rule, never to a failed document.
+  const perAccountCheckinDevice = (() => {
+    try { return deps.pool?.preferences(panel).perAccountCheckinDevice === true } catch { return false }
+  })()
+  const checkinDevicePreference = perAccountCheckinDevice ? { perAccountCheckinDevice: true } : {}
   const authStatus = await store.status()
   if (authStatus.state !== 'signed-in') {
     // A bare "signed out" is undiagnosable on a machine whose layout differs
@@ -699,6 +707,7 @@ export async function traeWebUsage(
     return {
       status: 'signed-out',
       accounts,
+      ...checkinDevicePreference,
       enabled,
       sidebarPanelEnabled,
       quarantined,
@@ -737,6 +746,7 @@ export async function traeWebUsage(
     return {
       status: 'signed-out',
       accounts,
+      ...checkinDevicePreference,
       enabled,
       sidebarPanelEnabled,
       quarantined,
@@ -797,6 +807,7 @@ export async function traeWebUsage(
   // usage surface the credits block reads.
   //
   const account = {
+    ...checkinDevicePreference,
     accountId: traeAccountId(billed),
     accountName: billed.accountName ?? billed.userId,
     tokenExpiresAtMs: billed.expiresAtMs,
@@ -1139,6 +1150,7 @@ export async function traeWebPool(
   const copies = await deps.copiesOf?.(panel).catch((): undefined => undefined)
   return {
     enabled: preferences.enabled === true,
+    autoSelect: preferences.autoSelect !== false,
     autoCheckin: preferences.autoCheckin === true,
     ...(automatic?.day === checkinDay(Date.now()) ? { autoCheckinState: { done: automatic.done.length, deviceBlocked: automatic.deviceBlocked, failures: automatic.failures } } : {}),
     checkinSupported: pool.checkin !== undefined && regionOfPanel(panel) === 'cn',

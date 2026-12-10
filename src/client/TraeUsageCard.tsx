@@ -21,6 +21,7 @@ import {
   refreshIntervalMinutesOf,
   regionCreditPositionOf,
   regionEnabledOf,
+  regionPerAccountCheckinDeviceOf,
   TRAE_ACCOUNT_STATUS_PATH,
   TRAE_ACCOUNTS_REFRESH_PATH,
   TRAE_CHECKIN_PATH,
@@ -1885,8 +1886,16 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
   // separate device id per account, so with it ON nothing is shared and the gate
   // must not fire. It used to fire unconditionally, which disabled every other
   // account's button next to a row still offering `签到 +100`.
+  // The settings mirror is authoritative, including an explicit `false`.
+  // Status fields are fallbacks ONLY when the setting is absent; OR-ing them
+  // would let an in-flight old document keep per-account devices enabled after
+  // the user turned the setting off (issue #114).
+  const savedPerAccountCheckinDevice = regionPerAccountCheckinDeviceOf(settingsScope?.getSnapshot().value, activeRegion)
   const deviceClaimedToday = sharedDeviceSpent({
-    perAccountCheckinDevice: status.status === 'signed-in' && status.pool?.perAccountCheckinDevice === true,
+    perAccountCheckinDevice: savedPerAccountCheckinDevice
+      ?? (status.status !== 'error' ? status.perAccountCheckinDevice : undefined)
+      ?? (status.status === 'signed-in' ? status.pool?.perAccountCheckinDevice : undefined)
+      ?? false,
     accountStatus: accountStatusByRegion[activeRegion],
     deviceSpent: deviceSpentByRegion[activeRegion],
     ...status.status === 'signed-in' && status.pool !== undefined ? { poolAccounts: status.pool.accounts } : {},
