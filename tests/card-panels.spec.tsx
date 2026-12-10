@@ -234,6 +234,13 @@ describe('the card splits into three sections', () => {
     expect(prefs?.lastElementChild?.classList.contains('dsm-icon-preference')).toBe(true)
   })
 
+  it('does not leak trae section offsets into workbuddy CSS', () => {
+    const css = seriesLayoutCss('workbuddy')
+    expect(css).not.toContain('.dsm-workbuddy-section .dsm-workbuddy-pool{margin-bottom:-28px}')
+    expect(css).not.toContain('.dsm-workbuddy-section .dsm-workbuddy-pool-save-bar{bottom:-24px}')
+    expect(css).not.toContain('.dsm-workbuddy-section .dsm-workbuddy-usage .dsm-workbuddy-model-actions{position:sticky')
+  })
+
   it('pins the models save bar to the bottom, like the account one', () => {
     // The bar used to be the model list's last row and nothing more: it scrolled
     // away with the content, so the two buttons that apply a catalog edit were
