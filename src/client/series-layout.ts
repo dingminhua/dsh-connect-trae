@@ -76,6 +76,16 @@ ${u} ${p}-pool-settings-wrap{display:contents}
 ${u} ${saveBar}{position:sticky;bottom:0;z-index:2;isolation:isolate;padding-bottom:12px;background:var(--dsw-alias-bg-layer-3,#202126)}
 /* 滚动容器底部的内边距也属于可见区域，负偏移让背景覆盖到视口底边。 */
 ${p}-page ${saveBar}{bottom:-48px}
+/* 设置页的滚动由外壳提供，sticky 又只能在自己的包含块内滑动：保存栏的包含块
+ * 是账号池区块，区块底边停在滚动列内边距之上（外壳 24px + 卡片 4px），于是
+ * bottom:0 只贴得到那里，下面漏出一条页面背景。负 margin-bottom 把区块底边
+ * 推到可视底边，sticky 的 bottom:0 才真正等于"页面最底部"。卡片与整页
+ * surface 不受影响：前者内边距属于卡片自己，后者已在上面处理。 */
+${p}-section ${p}-pool{margin-bottom:-28px}
+/* 而 sticky 的 bottom 又是相对滚动列的 content box 计算（不含滚动列自身的
+ * padding-bottom），所以只把包含块推下去还不够：保存栏仍停在可视底边上方
+ * 外壳那 24px 处。两条规则合起来，底边才与滚动列底边重合。 */
+${p}-section ${saveBar}{bottom:-24px}
 ${p}-page ${saveBar}[data-save-stuck="true"]{margin-inline:-20px;padding-inline:20px;border-top:1px solid var(--dsw-alias-border-l2,#777);border-bottom:1px solid var(--dsw-alias-border-l2,#777);border-radius:0;box-shadow:0 -3px 6px rgba(0,0,0,.06)}
 
 ${u} #dsm-${plugin}-panel-capabilities:not([hidden]){display:flex;flex-direction:column;gap:14px}
