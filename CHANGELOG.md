@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### 修复：开启识图后积分读数消失
+
+**症状。** 勾上识图（Vision Router）后，输入框旁的积分读数整个消失；关掉识图又回来。插件升级后也会复现。
+
+**根因。** 识图开启时 Vision Router 会把当前会话的 provider 切到 `<provider>-vision` 孪生路由（`trae` → `trae-vision`，`trae-global` → `trae-global-vision`）。积分读数是按 provider 归属的：`selectedProviderOf()` 原样返回 provider，`composerPointsRegionOf()` 再查 `TRAE_COMPOSER_PROVIDERS`——孪生名不在表里，返回 `undefined`，整个 gate 不渲染。不是用量接口或设置开关的问题，是归属判定落空。注意 `ComposerAccountSwitch.tsx` 也用了同一个 `selectedProviderOf()`，因此切账号路径同样受益。
+
+**修法。** 在 `selectedProviderOf()` 里把 `<provider>-vision` 回剥到源路由，只剥一层、不递归（源路由本身可能以 `-vision` 结尾，重复剥会制造 `-vision-vision` 嵌套）。其余语义（next 优先于 lastUsed、空值/非字符串判无选择）不变。
+
+**测试。** `tests/composer-points.spec.tsx` 新增一条：两个孪生名分别解析回源路由，`-vision-vision` 只剥一层。变异验证：去掉回剥即变红。`pnpm run check` 绿，privacy 两道门禁通过。
+
 ## 4.19.16 (2026-12-10)
 
 ### Fixes

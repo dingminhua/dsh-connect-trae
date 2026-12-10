@@ -142,6 +142,15 @@ describe('selectedProviderOf', () => {
     expect(selectedProviderOf({ lastUsed: { provider: '' } })).toBeUndefined()
     expect(selectedProviderOf({ lastUsed: { provider: 42 } })).toBeUndefined()
   })
+
+  it('maps a vision-router `<provider>-vision` twin back to its source route', () => {
+    // 识图开启时 Vision Router 会把会话切到 `<provider>-vision`；积分读数是按
+    // provider 归属的，不归一化就会在开启识图的瞬间看不到积分。
+    expect(selectedProviderOf({ next: { provider: 'trae-vision' } })).toBe('trae')
+    expect(selectedProviderOf({ next: { provider: 'trae-global-vision' } })).toBe('trae-global')
+    // 只剥一层，绝不制造 "-vision-vision" 的嵌套。
+    expect(selectedProviderOf({ next: { provider: 'trae-vision-vision' } })).toBe('trae-vision')
+  })
 })
 
 /**

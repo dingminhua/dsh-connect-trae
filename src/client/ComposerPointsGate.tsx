@@ -55,11 +55,17 @@ export interface ModelSelectionProjectionLike {
  *
  * `next` wins over `lastUsed`: a switch that has landed but not yet been sent
  * is still the selection the composer displays.
+ *
+ * 识图开启时 Vision Router 会把会话切到 `<provider>-vision` 孪生路由。积分读数是
+ * 按 provider 归属的，孪生名必须回剥到源路由，否则下面的席位查询会落空、积分在
+ * 开启识图的瞬间消失。只剥一层，绝不制造 "-vision-vision" 的嵌套。
  */
 export function selectedProviderOf(projection: ModelSelectionProjectionLike | undefined): string | undefined {
   const candidate = projection?.next ?? projection?.lastUsed
   const provider = candidate?.provider
-  return typeof provider === 'string' && provider !== '' ? provider : undefined
+  if (typeof provider !== 'string' || provider === '') return undefined
+  const VISION_SUFFIX = '-vision'
+  return provider.endsWith(VISION_SUFFIX) ? provider.slice(0, -VISION_SUFFIX.length) : provider
 }
 
 /**
