@@ -258,6 +258,12 @@ describe('the card splits into three sections', () => {
     // `bottom:0` alone leaves the bar 28px above the visible edge.
     expect(css).toContain('.dsm-trae-section .dsm-trae-usage .dsm-trae-models{margin-bottom:-28px}')
     expect(css).toContain('.dsm-trae-section .dsm-trae-usage .dsm-trae-model-actions{position:sticky;bottom:-24px')
+    // The bar's own bottom padding, matching the account bar's 12px. Without it
+    // the buttons sit flush against the visible bottom edge once the bar is
+    // pinned, while the account panel's buttons keep a 12px gap — the two bars
+    // end up different heights at the same place on screen. Measured after the
+    // fix: both bars 743–800, both button rows 756–788, both gaps 12px.
+    expect(css).toContain('.dsm-trae-section .dsm-trae-usage .dsm-trae-model-actions{position:sticky;bottom:-24px;z-index:2;isolation:isolate;padding-bottom:12px')
   })
 
   it('orders the sections account, models, capabilities, diagnostics', async () => {
