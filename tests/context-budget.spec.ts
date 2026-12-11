@@ -17,7 +17,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { contextBudgetOptions, TRAE_CONTEXT_BUDGET_MID } from '../src/context-budget.ts'
-import { applyContextBudgets, type TraeModelInfo } from '../src/catalog.ts'
+import { applyContextBudgets, deriveCatalog, type TraeModelInfo } from '../src/catalog.ts'
 
 const MID = TRAE_CONTEXT_BUDGET_MID
 
@@ -77,6 +77,32 @@ describe('applyContextBudgets honours only offered windows', () => {
     // the dev window is the only safe answer.
     const shrunk = model({ maxContextWindow: 256_000 })
     expect(applyContextBudgets([shrunk], { m: MID })[0]?.contextWindow).toBe(200_000)
+  })
+
+  it('maps a saved previous Max to the live Max when upstream changes the number (issue #128)', () => {
+    const previous = model({ maxContextWindow: 1_000_000 })
+    const live = model({ maxContextWindow: 1_064_000 })
+    expect(applyContextBudgets([live], { m: 1_000_000 }, [previous])[0]?.contextWindow).toBe(1_064_000)
+  })
+
+  it('still refuses an arbitrary near-Max number even with a previous catalog', () => {
+    const previous = model({ maxContextWindow: 1_000_000 })
+    const live = model({ maxContextWindow: 1_064_000 })
+    expect(applyContextBudgets([live], { m: 999_999 }, [previous])[0]?.contextWindow).toBe(200_000)
+  })
+
+  it('reports a remap so the drop is no longer silent', () => {
+    const previous = model({ maxContextWindow: 1_000_000 })
+    const live = model({ maxContextWindow: 1_064_000 })
+    const adjustments: unknown[] = []
+    applyContextBudgets([live], { m: 1_000_000 }, [previous], row => { adjustments.push(row) })
+    expect(adjustments).toEqual([{ modelId: 'm', saved: 1_000_000, applied: 1_064_000 }])
+  })
+
+  it('passes the previous catalog through deriveCatalog', () => {
+    const previous = model({ maxContextWindow: 981_504 })
+    const live = model({ maxContextWindow: 1_045_504 })
+    expect(deriveCatalog([live], new Set(['m']), { m: 981_504 }, [previous])[0]?.contextWindow).toBe(1_045_504)
   })
 
   it('leaves the dev window when no budget is saved', () => {

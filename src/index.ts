@@ -932,7 +932,19 @@ export function apply(ctx: Context, config: Config): void {
     applyImageSelection(fallbackModelsFor(regionOfPanel(panel)), imageSet(value, panel))
   const derive = (value: Config, raw: readonly TraeModelInfo[], panel: TraePanel): readonly TraeModelInfo[] => {
     const selectedImages = imageSet(value, panel)
-    const derived = deriveCatalog(applyImageSelection(sanitizeCatalog(dropDeadModels(raw, panel)), selectedImages), enabledSet(value, panel), regionStateOf(value, panel).contextBudgets ?? {})
+    const state = regionStateOf(value, panel)
+    const previous = state.lastCatalog?.length ? state.lastCatalog : panel === 'cn' ? value.models : undefined
+    const adjustments: { modelId: string; saved: number; applied: number }[] = []
+    const derived = deriveCatalog(
+      applyImageSelection(sanitizeCatalog(dropDeadModels(raw, panel)), selectedImages),
+      enabledSet(value, panel),
+      state.contextBudgets ?? {},
+      previous ?? [],
+      adjustment => { adjustments.push(adjustment) },
+    )
+    if (adjustments.length > 0) {
+      ctx.logger.warn(`dsh-connect-trae: remapped ${adjustments.length} stale ${panel} context budget(s) to the live Max`, adjustments)
+    }
     return derived.length > 0 ? derived : fallbackModels(value, panel)
   }
   // Runtime catalog for one region: that region's saved directory (explicit

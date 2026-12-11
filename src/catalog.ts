@@ -861,25 +861,47 @@ export function applyUnreachableVerdict(
 /** Local DSH context budget per model; a value may only select an advertised window. */
 export type TraeContextBudget = number
 
+/** A saved budget that still meant Max, but whose numeric Max changed upstream. */
+export interface TraeContextBudgetAdjustment {
+  modelId: string
+  saved: number
+  applied: number
+}
+
 /**
  * Apply the saved local budget. Trae advertises a dev window and a Max window
  * per model, and the card may also offer the 500K middle step (see
  * {@link contextBudgetOptions}), so a budget may only switch a model to a
  * window that model actually offers — never to a fabricated number, and never
- * to something wider than its Max (a saved 500K for a model later refreshed
- * down to a 256K Max must fall back, not overflow). Everything else keeps the
- * dev window.
+ * to something wider than its Max.
+ *
+ * Exact matching alone is not enough (issue #128). The same model's Max has
+ * been observed as both 1_000_000 and 1_064_000 across directory groups. A
+ * budget saved from the previous catalog as Max must keep meaning Max when the
+ * live catalog changes that number; otherwise every restart silently drops the
+ * budget back to dev. The previous catalog is therefore consulted ONLY to
+ * prove that the saved value was that model's advertised Max. Arbitrary
+ * near-Max numbers and a stale 500K after Max shrinks are still refused.
  */
 export function applyContextBudgets(
   catalog: readonly TraeModelInfo[],
   budgets: Readonly<Record<string, TraeContextBudget | undefined>> = {},
+  previousCatalog: readonly TraeModelInfo[] = [],
+  onAdjust?: (adjustment: TraeContextBudgetAdjustment) => void,
 ): TraeModelInfo[] {
+  const previousById = new Map(previousCatalog.map(model => [model.id, model]))
   return catalog.map(model => {
     const budget = budgets[model.id]
-    return {
-      ...model,
-      ...(budget !== undefined && contextBudgetOptions(model).includes(budget) ? { contextWindow: budget } : {}),
+    if (budget === undefined) return model
+    const options = contextBudgetOptions(model)
+    if (options.includes(budget)) return { ...model, contextWindow: budget }
+    const previousMax = previousById.get(model.id)?.maxContextWindow
+    const liveMax = model.maxContextWindow
+    if (previousMax !== undefined && budget === previousMax && liveMax !== undefined && options.includes(liveMax)) {
+      onAdjust?.({ modelId: model.id, saved: budget, applied: liveMax })
+      return { ...model, contextWindow: liveMax }
     }
+    return model
   })
 }
 
@@ -941,9 +963,11 @@ export function deriveCatalog(
   catalog: readonly TraeModelInfo[],
   enabled: ReadonlySet<string>,
   budgets: Readonly<Record<string, TraeContextBudget | undefined>> = {},
+  previousCatalog: readonly TraeModelInfo[] = [],
+  onAdjust?: (adjustment: TraeContextBudgetAdjustment) => void,
 ): TraeModelInfo[] {
   const selected = enabled.size === 0 ? catalog : catalog.filter(model => enabled.has(model.id))
-  return applyContextBudgets(selected, budgets)
+  return applyContextBudgets(selected, budgets, previousCatalog, onAdjust)
 }
 
 export class TraeCatalog {
