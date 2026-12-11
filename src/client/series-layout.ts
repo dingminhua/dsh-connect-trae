@@ -97,9 +97,13 @@ ${p}-section ${saveBar}{bottom:-24px}
  *
  * 只处理设置页（section）：侧栏整页（page）里账号面板根本没有保存栏，没有可
  * 对齐的基准，而 page 的 padding-bottom 是 48px 不是 24px，照抄 -48px 实测
- * 滚到底仍差 57px。没有实测过的偏移不写进样式。 */
+ * 滚到底仍差 57px。没有实测过的偏移不写进样式。
+ *
+ * padding-bottom 必须与账号栏一致（见上面 ${u} ${saveBar} 那条的 12px）：少了
+ * 它，吸底后按钮直接压在可视底边上，而隔壁账号面板的按钮下方留着一截空隙，
+ * 两个面板的保存栏在同一高度给出两种收尾。 */
 ${p}-section ${u} ${p}-models{margin-bottom:-28px}
-${p}-section ${u} ${p}-model-actions{position:sticky;bottom:-24px;z-index:2;isolation:isolate;background:var(--dsw-alias-bg-layer-3,#202126)}
+${p}-section ${u} ${p}-model-actions{position:sticky;bottom:-24px;z-index:2;isolation:isolate;padding-bottom:12px;background:var(--dsw-alias-bg-layer-3,#202126)}
 ` : ''}
 ${p}-page ${saveBar}[data-save-stuck="true"]{margin-inline:-20px;padding-inline:20px;border-top:1px solid var(--dsw-alias-border-l2,#777);border-bottom:1px solid var(--dsw-alias-border-l2,#777);border-radius:0;box-shadow:0 -3px 6px rgba(0,0,0,.06)}
 
