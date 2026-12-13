@@ -10,7 +10,6 @@ import { PluginIcon } from './plugin-icon.tsx'
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
 import {
   configuredAccountsOf,
   DRAW_IMAGE_PANELS,

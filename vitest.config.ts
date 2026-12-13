@@ -1,6 +1,17 @@
 import { defineConfig } from 'vitest/config'
+import { fileURLToPath } from 'node:url'
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      // DSH 0.3 makes ui-slots a dynamic Client package. Its /client entry
+      // registers into window.__ModuleLoader__ and cannot be imported by a
+      // Node test directly, so point Vitest at the same real source module.
+      '@deepseek-ai/dsh-client-ui-slots/client': fileURLToPath(
+        new URL('./node_modules/@deepseek-ai/dsh-client-ui-slots/src/client/index.ts', import.meta.url),
+      ),
+    },
+  },
   test: {
     // `.tsx` specs render React components in jsdom (per-file
     // `@vitest-environment jsdom` pragma). The card is rendered from its REAL

@@ -244,7 +244,7 @@ npm install dsh-connect-trae
 ## DSH 版本兼容
 
 **要求 DSH 0.1.7-rc.1 及以上**（2.3.0 起不再支持 0.1.7 之前的宿主；peer 依赖范围已按此收窄）。
-**peer 上界为 `<0.3.0-0`：0.1.7 与 0.2 两条线均受支持（含 0.2.2-rc.1 / rc.2 / rc.3 / rc.4 / rc.5，均已实测）。**
+**peer 上界为 `<0.4.0-0`：0.1.7、0.2 与 0.3 三条线均受支持（含 0.2.2-rc.1 至 rc.5，以及 0.3.0-rc.1）。**
 
 ### 同时支持 pi-ai 的两代上下文（3.4.2 起）
 
@@ -275,6 +275,19 @@ DSH 自己横跨 `@earendil-works/pi-ai` 的两代，而**本插件解析到哪�
 
 0.2.0 线对本插件**没有契约破坏**——逐符号核对确认插件消费的 API 全部未变（[完整的 0.2.0-rc.1 影响面核对](https://github.com/dingminhua/dsh-connect-trae/blob/main/docs/DSH_0.2.0_RC1_IMPACT_CHECK.md)）。但 0.1.7 起 DSH 有一道**bundle 级 peer 门禁**：
 peer 范围不满足的 bundle 会被**整体跳过**，只往 stderr 写一行，界面上表现为「插件凭空消失」。
+
+### DSH 0.3.0-rc.1 同步结论（4.19.20 起）
+
+宿主升级到 `0.3.0-rc.1` 后，旧 peer 上界 `<0.3.0-0` 会直接拒绝整个 bundle。本次同步同时处理了真实 API 变化：
+
+- **依赖与工具链**：DSH 包对齐 `0.3.0-rc.1`，`@earendil-works/pi-ai` 对齐 `1.9.0`，Cordis 对齐 `4.2.0`，客户端构建与测试对齐 React `19.3.1`；React peer 同时保留 18.2 与 19.3，旧宿主不会被误伤。
+- **退役包移除**：`@deepseek-ai/dsh-client-ui-settings-plugins` 在 0.2.3 已删除；本插件早已改用 `settings.section`，本次清掉残留类型 import、client roster 与构建 external。
+- **动态 Client 包**：`ui-slots` / `ui-primitives` 改为动态插件包，类型 import 与 `declare module` 迁到 `/client`；Node 测试通过 Vitest alias 使用真实源码，避免浏览器模块加载器入口在 Node 中执行。
+- **pi-ai 类型收窄**：`ResolvedPiAiProviderProfile` 不再包含 `requestImageMaxBytes`；类型只采用当前的 `maxImageBytes`，运行时仍同时保留两个拼写，兼容新旧宿主。
+- **React 19 测试**：组件测试改为等待逐账号状态真正落地，不再依赖 React 18 的同步渲染时序；`JSX` 显式从 `react` 导入。
+- **peer 门禁**：上界改为 `<0.4.0-0`，`MUST_ADMIT` 增加 0.3.0-alpha.1 / rc.1，`MUST_REJECT` 改为 0.4 线。
+
+验证：`pnpm run check` 126 文件 / 1646 例全过，隐私 17 项通过；bundle manager 已接受 `dsh-connect-trae`，实际挂载需重启 DSH 进程后确认。
 
 ### DSH 0.2.1 线（pi-ai 1.1.0）同步结论
 
@@ -469,10 +482,11 @@ SemVer 里 `0.2.0-rc.1 < 0.2.0-0`，于是它把**整个 0.2.0 预发布线**也
 | --- | --- | --- | --- | --- |
 | `>=0.1.7-rc.1 <0.2.0-0` ❌ | ✅ | ❌ | ❌ | ❌ |
 | `>=0.1.7-rc.1 <0.2.0` | ✅ | ✅ | ❌ | ❌ |
-| `>=0.1.7-rc.1 <0.3.0-0` ✅ | ✅ | ✅ | ✅ | ❌ |
+| `>=0.1.7-rc.1 <0.3.0-0` | ✅ | ✅ | ✅ | ❌ |
+| `>=0.1.7-rc.1 <0.4.0-0` ✅ | ✅ | ✅ | ✅ | ✅ |
 
 `tests/dsh-peer-range.spec.ts` 钉住这条不变式：逐条断言每个 peer 范围**必须**放行
-0.1.7 与 0.2 两条线、**必须**挡住 0.3 线，并禁止 `<0.2.0-0` 这种写法回归。
+0.1.7、0.2 与 0.3 三条线、**必须**挡住 0.4 线，并禁止 `<0.2.0-0` 这种写法回归。
 
 > **为什么需要专门的测试**：范围写错时 `tsc` 通过、全部单测通过、`pnpm install` 通过、
 > CI 全绿——只有真实宿主会拒绝加载。这正是 2.3.1 一路绿着上线的原因。

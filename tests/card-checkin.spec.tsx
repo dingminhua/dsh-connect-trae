@@ -143,17 +143,22 @@ function rowCheckin(row: string): HTMLButtonElement {
   return within(accountRow(row)).getByRole('button', { name: /row\.checkin(ClaimWith|Claim|Claiming|Claimed|DeviceSpentShort)/ }) as HTMLButtonElement
 }
 
+/** Wait until the row's own status has landed and its claim action is usable. */
+async function waitForClaimable(row = 'demo-user'): Promise<void> {
+  await waitFor(() => { expect(rowCheckin(row).disabled).toBe(false) })
+}
+
 describe('TraeUsageCard daily check-in', () => {
   it('offers a check-in button in the account row, naming the payout on the button', async () => {
     stubFetch(usageDocument(), { id: 'account-1', checkin: { checkedIn: false, didCheckedIn: false, credits: 150, enabled: true, extraCredits: 50 } })
     const { scope } = makeScope()
     await renderOpen(scope)
 
+    await waitForClaimable()
     const button = rowCheckin('demo-user')
     // The day's base reward rides ON the button: the row states the payout
     // without a second line of caption text beside it.
     expect(button.textContent).toBe('row.checkinClaimWith:{"reward":"150"}')
-    expect(button.disabled).toBe(false)
   })
 
   it('POSTs the region-scoped claim path carrying the row account on a real click', async () => {
@@ -164,6 +169,7 @@ describe('TraeUsageCard daily check-in', () => {
     const { scope } = makeScope()
     await renderOpen(scope)
 
+    await waitForClaimable()
     fireEvent.click(rowCheckin('demo-user'))
 
     await waitFor(() => { expect(calls.some(call => call.url === withTraeRegion(TRAE_CHECKIN_PATH, 'cn'))).toBe(true) })
@@ -181,8 +187,8 @@ describe('TraeUsageCard daily check-in', () => {
     const { scope } = makeScope()
     await renderOpen(scope)
 
+    await waitFor(() => { expect(within(accountRow('demo-user')).getByText('row.poolCheckedIn')).toBeTruthy() })
     expect(within(accountRow('demo-user')).queryByRole('button', { name: /row\.checkin/ })).toBeNull()
-    expect(within(accountRow('demo-user')).getByText('row.poolCheckedIn')).toBeTruthy()
   })
 
   it('stops every row once THIS machine spent its check-in on another account', async () => {
@@ -219,7 +225,7 @@ describe('TraeUsageCard daily check-in', () => {
     const { scope } = makeScope({ regions: { cn: { pool: { perAccountCheckinDevice: true } } } })
     await renderOpen(scope)
 
-    expect(rowCheckin('demo-user').disabled).toBe(false)
+    await waitFor(() => { expect(rowCheckin('demo-user').disabled).toBe(false) })
   })
 
   it('lets an explicit saved false override a stale status preference (issue #114)', async () => {
@@ -233,8 +239,8 @@ describe('TraeUsageCard daily check-in', () => {
     const { scope } = makeScope({ regions: { cn: { pool: { perAccountCheckinDevice: false } } } })
     await renderOpen(scope)
 
+    await waitFor(() => { expect(within(accountRow('demo-user')).getByText('row.poolDeviceUsed')).toBeTruthy() })
     expect(within(accountRow('demo-user')).queryByRole('button', { name: /row\.checkin/ })).toBeNull()
-    expect(within(accountRow('demo-user')).getByText('row.poolDeviceUsed')).toBeTruthy()
   })
 
   it('does not call a device-spent day "claimed today"', async () => {
@@ -262,7 +268,7 @@ describe('TraeUsageCard daily check-in', () => {
     await renderOpen(scope)
 
     const row = accountRow('demo-user')
-    expect(within(row).getByText('row.poolCheckedIn')).toBeTruthy()
+    await waitFor(() => { expect(within(row).getByText('row.poolCheckedIn')).toBeTruthy() })
     // A paid account must never carry the device-spent wording.
     expect(within(row).queryByText('row.poolDeviceUsed')).toBeNull()
   })
@@ -279,6 +285,7 @@ describe('TraeUsageCard daily check-in', () => {
     const { scope } = makeScope()
     await renderOpen(scope)
 
+    await waitForClaimable()
     fireEvent.click(rowCheckin('demo-user'))
 
     await waitFor(() => { expect(within(accountRow('demo-user')).getByText('row.poolDeviceUsed')).toBeTruthy() })
@@ -291,7 +298,7 @@ describe('TraeUsageCard daily check-in', () => {
     const { scope } = makeScope()
     await renderOpen(scope)
 
-    expect(rowCheckin('demo-user').disabled).toBe(true)
+    await waitFor(() => { expect(rowCheckin('demo-user').disabled).toBe(true) })
   })
 
   it('shows no check-in button when the roster is empty', async () => {
@@ -318,6 +325,7 @@ describe('TraeUsageCard daily check-in', () => {
     const { scope } = makeScope()
     await renderOpen(scope)
 
+    await waitForClaimable()
     fireEvent.click(rowCheckin('demo-user'))
 
     await waitFor(() => { expect(within(accountBlock()).getByText(/row\.checkinError:.*9004/)).toBeTruthy() })
@@ -337,6 +345,7 @@ describe('TraeUsageCard daily check-in', () => {
     const { scope } = makeScope()
     await renderOpen(scope)
 
+    await waitForClaimable()
     fireEvent.click(rowCheckin('demo-user'))
 
     await waitFor(() => { expect(within(accountBlock()).getByText(/row\.checkinBusy/)).toBeTruthy() })
@@ -369,7 +378,8 @@ describe('TraeUsageCard daily check-in', () => {
     setCheckinTimeoutForTest(40)
     try {
       await renderOpen(scope)
-      fireEvent.click(rowCheckin('demo-user'))
+      await waitForClaimable()
+    fireEvent.click(rowCheckin('demo-user'))
       await waitFor(() => { expect(pending).toBeDefined() })
 
       // The SAME AbortController from the click must fire, and the UI must
@@ -405,6 +415,7 @@ describe('TraeUsageCard daily check-in', () => {
     const { scope } = makeScope()
     await renderOpen(scope)
 
+    await waitForClaimable()
     fireEvent.click(rowCheckin('demo-user'))
 
     await waitFor(() => { expect(calls.some(call => call.url.startsWith(TRAE_CHECKIN_PATH))).toBe(true) })
@@ -423,6 +434,7 @@ describe('TraeUsageCard daily check-in', () => {
     const { scope } = makeScope()
     await renderOpen(scope)
 
+    await waitForClaimable()
     fireEvent.click(rowCheckin('demo-user'))
 
     await waitFor(() => { expect(within(accountBlock()).getByText(/row\.checkinError:.*upstream exploded/)).toBeTruthy() })
@@ -461,6 +473,7 @@ describe('TraeUsageCard daily check-in', () => {
 
     // Count only what the claim itself triggers.
     statusReads.length = 0
+    await waitForClaimable()
     fireEvent.click(rowCheckin('demo-user'))
 
     await waitFor(() => { expect(statusReads).toContain('account-2') })

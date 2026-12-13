@@ -87,10 +87,12 @@ const MUST_ADMIT = [
   '0.2.2-rc.4',    // the 0.2.2-rc.4 desktop host (CONTENT_REFUSED + web-search default change)
   '0.2.2-rc.5',    // the current 0.2.2-rc.5 desktop host
   '0.2.9',         // later in the 0.2 line
+  '0.3.0-alpha.1', // first 0.3 prerelease
+  '0.3.0-rc.1',    // current desktop host, reviewed and adapted
 ] as const
 
 /** Versions the ranges must REJECT: the next minor line, whose contracts are unreviewed. */
-const MUST_REJECT = ['0.3.0-rc.1', '0.3.0', '1.0.0'] as const
+const MUST_REJECT = ['0.4.0-rc.1', '0.4.0', '1.0.0'] as const
 
 describe('DSH peer ranges', () => {
   it('declares at least one DSH peer range to guard', () => {
@@ -111,10 +113,10 @@ describe('DSH peer ranges', () => {
   // if a future semver changed `includePrerelease` semantics, the range checks
   // below would silently stop testing what the host actually does.
   it('evaluates with includePrerelease, as the host does', () => {
-    expect(admittedByDsh('0.2.0-rc.1', '>=0.1.7-rc.1 <0.3.0-0')).toBe(true)
+    expect(admittedByDsh('0.3.0-rc.1', '>=0.1.7-rc.1 <0.4.0-0')).toBe(true)
     // The same range under default options rejects the prerelease outright —
     // proof that the option is load-bearing, not decorative.
-    expect(satisfies('0.2.0-rc.1', '>=0.1.7-rc.1 <0.3.0-0')).toBe(false)
+    expect(satisfies('0.3.0-rc.1', '>=0.1.7-rc.1 <0.4.0-0')).toBe(false)
   })
 
   for (const [name, range] of dshPeers) {

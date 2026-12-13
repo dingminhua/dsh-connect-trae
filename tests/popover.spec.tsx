@@ -14,6 +14,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
 import { useRef } from 'react'
+import type { JSX } from 'react'
 import { overlayTopMargin, useAnchoredPosition, useDismissOnOutsidePointer } from '../src/client/popover.ts'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })

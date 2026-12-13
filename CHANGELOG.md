@@ -1,5 +1,28 @@
 # Changelog
 
+## 4.19.20 (2026-12-13)
+
+### Fixes
+
+#### 适配 DSH 0.3.0-rc.1（issues #129 / #130）
+
+**症状。** 桌面端升级到 `0.3.0-rc.1` 后，`dsh-connect-trae` 与同系列插件被宿主整体拒绝；旧 peer 上界 `<0.3.0-0` 把 0.3 预发布线排除在外。
+
+**依赖与工具链同步。**
+
+- DSH 包对齐 `0.3.0-rc.1`，`@earendil-works/pi-ai` 对齐 `1.9.0`，Cordis 对齐 `4.2.0`；
+- 客户端构建与测试对齐 React `19.3.1`；React peer 同时保留 `^18.2.0 || ^19.3.1`，旧宿主仍可安装；
+- peer 上界改为 `<0.4.0-0`，`MUST_ADMIT` 增加 0.3.0-alpha.1 / rc.1，`MUST_REJECT` 改为 0.4 线。
+
+**API 适配。**
+
+- 删除已退役的 `@deepseek-ai/dsh-client-ui-settings-plugins` 类型 import、client roster 与构建 external；设置页早已迁到 `settings.section`；
+- `ui-slots` / `ui-primitives` 改为动态 Client 包，类型 import 与 `LocaleNamespaceMap` 扩展迁到 `/client`；Node 测试通过 Vitest alias 使用真实源码，避免浏览器模块加载器入口在 Node 中执行；
+- `ResolvedPiAiProviderProfile` 不再包含 `requestImageMaxBytes`：类型只采用 `maxImageBytes`，运行时仍同时保留两个拼写，兼容新旧宿主；
+- React 19 测试改为等待逐账号状态落地，不再依赖 React 18 的同步渲染时序；`JSX` 显式从 `react` 导入。
+
+**验证。** `pnpm run check` 126 文件 / 1646 例全过；隐私 17 项通过；bundle manager 已接受 `dsh-connect-trae`。实际挂载需重启 DSH 进程后确认。
+
 ## 4.19.19 (2026-12-11)
 
 ### Fixes

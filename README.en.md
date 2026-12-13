@@ -225,7 +225,7 @@ Restart the DSH process after install/update/uninstall.
 ## DSH version compatibility
 
 **Requires DSH 0.1.7-rc.1 and up** (since 2.3.0 the plugin no longer targets hosts older than 0.1.7; the peer dependency ranges are narrowed accordingly).
-**The peer upper bound is `<0.3.0-0`, so both the 0.1.7 and the 0.2 line are supported (including 0.2.2-rc.1 through rc.5, all verified).**
+**The peer upper bound is `<0.4.0-0`, so the 0.1.7, 0.2 and 0.3 lines are supported (including 0.2.2-rc.1 through rc.5, and 0.3.0-rc.1).**
 
 ### Both pi-ai context generations are supported (since 3.4.2)
 
@@ -247,6 +247,19 @@ The generation gate is the copy **this plugin resolved** (its manifest version; 
 The boundary is **0.86**: `dist/utils/transcript.js`, `normalizeContext`, the estimator's system branch, and the switch away from the top-level fields all land in 0.86.0 together. Gating on `0.87` misclassifies 0.86.x as legacy and folds a context the modern api consumes natively, destroying the prompt and the tools.
 
 The 0.2.0 line breaks **no** contract this plugin consumes — a symbol-by-symbol check confirmed every API it imports is unchanged ([full 0.2.0-rc.1 impact check](https://github.com/dingminhua/dsh-connect-trae/blob/main/docs/DSH_0.2.0_RC1_IMPACT_CHECK.md)). But since 0.1.7 DSH enforces a **bundle-level peer gate**: a bundle whose peers are unsatisfied is skipped **whole**, with one line on stderr and nothing in the UI — the plugin simply disappears.
+
+### DSH 0.3.0-rc.1 sync (since 4.19.20)
+
+The old `<0.3.0-0` peer bound rejects the whole bundle on `0.3.0-rc.1`. This sync covers the real API changes as well:
+
+- **Dependencies and toolchain**: DSH packages now target `0.3.0-rc.1`, pi-ai `1.9.0`, Cordis `4.2.0`, and the Client build/tests use React `19.3.1`. The React peer keeps both 18.2 and 19.3 so older hosts remain installable.
+- **Retired package removed**: `@deepseek-ai/dsh-client-ui-settings-plugins` was removed in 0.2.3. The plugin already moved to `settings.section`; the remaining type import, client roster entry and build external are now gone.
+- **Dynamic Client packages**: `ui-slots` and `ui-primitives` are dynamic plugin packages. Type imports and the `LocaleNamespaceMap` augmentation now use `/client`; Node tests alias that entry to the real source module instead of executing the browser module-loader registration.
+- **pi-ai type narrowing**: `ResolvedPiAiProviderProfile` no longer includes `requestImageMaxBytes`. Types now use `maxImageBytes`, while the runtime literal still supplies both spellings for old and new hosts.
+- **React 19 tests**: component tests wait for per-account state to land instead of relying on React 18 render timing; `JSX` is imported explicitly from `react`.
+- **Peer gate**: the upper bound is `<0.4.0-0`; `MUST_ADMIT` includes 0.3.0-alpha.1 / rc.1 and `MUST_REJECT` now fences the 0.4 line.
+
+Verification: `pnpm run check` passes 126 files / 1646 tests, privacy passes 17 checks, and the bundle manager now accepts `dsh-connect-trae`. Actual mounting still requires a DSH process restart.
 
 ### DSH 0.2.1 line (pi-ai 1.1.0) sync
 
@@ -352,9 +365,10 @@ Details: [`docs/DSH_0.2.2_RC5_SYNC.md`](https://github.com/dingminhua/dsh-connec
 | --- | --- | --- | --- | --- |
 | `>=0.1.7-rc.1 <0.2.0-0` ❌ | ✅ | ❌ | ❌ | ❌ |
 | `>=0.1.7-rc.1 <0.2.0` | ✅ | ✅ | ❌ | ❌ |
-| `>=0.1.7-rc.1 <0.3.0-0` ✅ | ✅ | ✅ | ✅ | ❌ |
+| `>=0.1.7-rc.1 <0.3.0-0` | ✅ | ✅ | ✅ | ❌ |
+| `>=0.1.7-rc.1 <0.4.0-0` ✅ | ✅ | ✅ | ✅ | ✅ |
 
-`tests/dsh-peer-range.spec.ts` pins this invariant: every peer range must admit the 0.1.7 and 0.2 lines, must reject the 0.3 line, and `<0.2.0-0` may not come back.
+`tests/dsh-peer-range.spec.ts` pins this invariant: every peer range must admit the 0.1.7, 0.2 and 0.3 lines, and must reject the 0.4 line, and `<0.2.0-0` may not come back.
 
 > **Why this needs a dedicated test**: a wrong range passes `tsc`, every unit test, `pnpm install`, and CI — only a real host refuses to load it. That is exactly how 2.3.1 shipped green.
 

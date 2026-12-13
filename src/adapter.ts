@@ -290,7 +290,7 @@ function requestImageBudgets(
   providerId: string,
 ): Pick<
   ResolvedPiAiProviderProfile,
-  'maxRequestImageBytes' | 'requestImagePixelBudget' | 'requestImageMaxBytes' | 'maxRequestImages' | 'imageOffloadCountQuantum'
+  'maxRequestImageBytes' | 'requestImagePixelBudget' | 'maxRequestImages' | 'imageOffloadCountQuantum'
 > & PiAiImageBudgetFields023 {
   return providerId === TRAE_ENTERPRISE_PROVIDER
     ? {
