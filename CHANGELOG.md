@@ -1,5 +1,21 @@
 # Changelog
 
+## 4.19.21 (2026-12-14)
+
+### Fixes
+
+#### 热升级后提示 Host/Client 版本不一致（issue #131）
+
+插件目录被替换后，Client bundle 可能已经热更新，但 Host 进程仍运行启动时加载的旧模块。模型面板读新的 `lastCatalog`，对话区仍用旧 `catalog.current()`，用户看不到原因。
+
+现在用量文档携带 Host 侧 `runtimeVersion`，Client 与自身构建版本比较；不一致或 Host 未返回版本时，卡片直接提示“插件文件已更新，但宿主仍在运行旧版本，请完全退出 DSH 后重新打开”。版本常量由测试钉住与 `package.json` 一致。
+
+#### single 槽胜者委托外来行装饰，不再静默吞掉其它插件（issue #132）
+
+`conversation.input.model.label` 是 `single` 槽，Trae 以 `-102` 胜出后，原来对外来 provider 只能还原“名字 + `model.badge`”。像 dsh-amd-model-load 这种装饰非自有 provider 的插件无法发布 `model.badge`，其 chip 会随槽位落败而消失。
+
+现在 Trae 在 single 槽上把外来行委托给优先级排在自己之后的第一条**非连接器**注册，合并该 entry 自己的零参数 `inject()` 后再渲染；keyed 宿主不委托。需要框架合成 locale/store/位置参数的 entry 不委托，避免手工渲染时丢 props。委托组件抛错或渲染空内容时自动回退到宿主名字与 badge，并在后续渲染恢复后重新展示委托内容，避免整行永久空白。
+
 ## 4.19.20 (2026-12-13)
 
 ### Fixes

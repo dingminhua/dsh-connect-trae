@@ -1518,6 +1518,8 @@ export interface TraeWebUnsupportedRegion {
 export type TraeWebUsage =
   | {
     status: 'signed-out'
+    /** Version of the Host module that built this document (#131). */
+    runtimeVersion?: string
     accounts: readonly TraeWebAccount[]
     /**
      * Whether each account uses its own derived check-in device id (issue #114).
@@ -1549,6 +1551,8 @@ export type TraeWebUsage =
   }
   | {
     status: 'signed-in'
+    /** Version of the Host module that built this document (#131). */
+    runtimeVersion?: string
     /** See the signed-out shape: independent of whether `pool` assembled. */
     perAccountCheckinDevice?: boolean
     accountId: string

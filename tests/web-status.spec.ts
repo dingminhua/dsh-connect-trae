@@ -6,6 +6,7 @@ import { TraeUsageClient, type TraeUsageOptions } from '../src/usage.ts'
 import type { TraePanel, TraeRegion } from '../src/region.ts'
 import type { TraePoolDeps, TraeUsageRouteOptions } from '../src/web-status.ts'
 import { toCredits, traeAccountCredits, traeWebUsage } from '../src/web-status.ts'
+import { PLUGIN_VERSION } from '../src/version.ts'
 import { TRAE_ACCOUNT_STATUS_PATH, TRAE_CHECKIN_PATH, TRAE_MODELS_TEST_PATH, TRAE_USAGE_PATH } from '../src/status-paths.ts'
 
 const expiresAtMs = Date.now() + 60_000
@@ -62,7 +63,7 @@ describe('traeWebUsage', () => {
     // it reads OFF both when the Host answers `false` and when it cannot answer
     // at all (this fixture declares no `sidebarPanelEnabled` dep).
     expect(result).toEqual({
-      status: 'signed-out', accounts: [], enabled: true, sidebarPanelEnabled: false, quarantined: [], searched: [],
+      status: 'signed-out', runtimeVersion: PLUGIN_VERSION, accounts: [], enabled: true, sidebarPanelEnabled: false, quarantined: [], searched: [],
     })
   })
 

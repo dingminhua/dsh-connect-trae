@@ -54,8 +54,8 @@
  *
  * @module dsh-connect-trae/client/TraeModelLabel
  */
-import { useEffect, useState } from 'react'
-import type { CSSProperties, ReactElement } from 'react'
+import { Component, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties, ReactElement, ReactNode } from 'react'
 import { selectTraePromoBadge } from '../promo.ts'
 import type { TraePromoBadge, TraePromoKind } from '../promo.ts'
 import { panelOfProvider, providerOfPanel, TRAE_PANELS } from '../region.ts'
@@ -349,6 +349,47 @@ function PromoChip(props: { badge: TraePromoBadge, copy: Record<TraeSettingsKey,
   )
 }
 
+export interface ModelLabelProps {
+  provider: { id: string, name: string }
+  model: { id: string, name: string, badge?: unknown }
+  placement: 'trigger' | 'menu' | 'option'
+  selected: boolean
+  /** Delegate a foreign row to the next single-slot entry (#132). */
+  renderNext?: (props: ModelLabelProps) => ReactElement | undefined
+}
+
+/** Keep a foreign entry's throw from retiring the whole model-label cell. */
+class DelegatedLabelBoundary extends Component<{ fallback: ReactElement; children: ReactNode; resetKey: ReactElement }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError(): { failed: boolean } { return { failed: true } }
+  componentDidUpdate(previous: Readonly<{ resetKey: ReactElement }>): void {
+    if (previous.resetKey !== this.props.resetKey && this.state.failed) this.setState({ failed: false })
+  }
+  render(): ReactNode {
+    return this.state.failed ? this.props.fallback : this.props.children
+  }
+}
+
+/**
+ * A delegated entry may legitimately return null for this provider. Detect an
+ * empty render after commit and fall back to the host name instead of leaving a
+ * blank row. The wrapper is an inline span, so it does not change the picker's
+ * layout contract.
+ */
+function DelegatedLabel(props: { element: ReactElement; fallback: ReactElement }): ReactElement {
+  const ref = useRef<HTMLSpanElement | null>(null)
+  const [empty, setEmpty] = useState(false)
+  useLayoutEffect(() => {
+    setEmpty(ref.current !== null && ref.current.childNodes.length === 0)
+  }, [props.element])
+  if (empty) return props.fallback
+  return (
+    <DelegatedLabelBoundary fallback={props.fallback} resetKey={props.element}>
+      <span ref={ref} className="dsm-trae-model-label-delegated">{props.element}</span>
+    </DelegatedLabelBoundary>
+  )
+}
+
 /**
  * The label for one model row in the host's picker.
  *
@@ -591,13 +632,8 @@ function HostBadge(props: { badge: ResolvedHostBadge }): ReactElement {
   )
 }
 
-export function TraeModelLabel(props: {
-  provider: { id: string, name: string }
-  model: { id: string, name: string, badge?: unknown }
-  placement: 'trigger' | 'menu' | 'option'
-  selected: boolean
-}): ReactElement {
-  const { provider, model } = props
+export function TraeModelLabel(props: ModelLabelProps): ReactElement {
+  const { provider, model, placement, selected, renderNext } = props
   const panel = panelOfProvider(provider.id)
   if (panel === undefined) {
     // Another provider's model: the host's built-in label is replaced by this
@@ -627,21 +663,19 @@ export function TraeModelLabel(props: {
     // rows, so there is no fetch, no snapshot read and no timer here — and the
     // badge is read through {@link readHostBadge}, which cannot throw.
     const badge = readHostBadge(model.badge)
-    if (badge === undefined) return <span>{model.name}</span>
-    // A FLEX ROW, not a bare span with a space: a space aligns the chip on the
-    // TEXT BASELINE, and since the chip is itself `inline-flex` its baseline
-    // comes from its inner text, so the pill rides visibly higher. The own-row
-    // branch below uses inline-flex + align-items:center; both branches must
-    // share one alignment model.
-    return (
-      <span
-        className="dsm-trae-model-label"
-        style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap', verticalAlign: 'baseline' }}
-      >
-        <span>{model.name}</span>
-        <HostBadge badge={badge} />
-      </span>
-    )
+    const fallback = badge === undefined
+      ? <span>{model.name}</span>
+      : (
+        <span
+          className="dsm-trae-model-label"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap', verticalAlign: 'baseline' }}
+        >
+          <span>{model.name}</span>
+          <HostBadge badge={badge} />
+        </span>
+      )
+    const delegated = renderNext?.({ provider, model, placement, selected })
+    return delegated === undefined ? fallback : <DelegatedLabel element={delegated} fallback={fallback} />
   }
   return <TraeModelLabelInner modelId={model.id} name={model.name} panel={panel} />
 }

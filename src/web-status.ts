@@ -47,6 +47,7 @@ import { mergeTransferRecords, parseTransferFile, previewTransferFile, traeTrans
 import type { TraeTransferRecord } from './transfer.ts'
 import type { TraePoolPreferences, TraeWebAccount, TraeWebAccountCredit, TraeWebAccountState, TraeWebCheckin, TraeWebCreditAlternative, TraeWebCreditExpiry, TraeWebCredits, TraeWebExpiringCredits, TraeWebPool, TraeWebPoolAccount, TraeWebPoolOutcome, TraeWebUsage, TraeWebPayStatus, TraePoolCheckinRowView, TraePoolTestRowView } from './status-paths.ts'
 import type { TraeCheckinClaim, TraeCheckinStatus } from './usage.ts'
+import { PLUGIN_VERSION } from './version.ts'
 
 export { TRAE_USAGE_PATH, TRAE_ACCOUNT_CREDITS_PATH } from './status-paths.ts'
 export type { TraeWebUsage, TraeWebPool } from './status-paths.ts'
@@ -706,6 +707,7 @@ export async function traeWebUsage(
     const { failures } = await store.diagnose()
     return {
       status: 'signed-out',
+      runtimeVersion: PLUGIN_VERSION,
       accounts,
       ...checkinDevicePreference,
       enabled,
@@ -745,6 +747,7 @@ export async function traeWebUsage(
     const explained = error instanceof TraeUnsupportedRegionError && unsupportedRegion !== undefined
     return {
       status: 'signed-out',
+      runtimeVersion: PLUGIN_VERSION,
       accounts,
       ...checkinDevicePreference,
       enabled,
@@ -807,6 +810,7 @@ export async function traeWebUsage(
   // usage surface the credits block reads.
   //
   const account = {
+    runtimeVersion: PLUGIN_VERSION,
     ...checkinDevicePreference,
     accountId: traeAccountId(billed),
     accountName: billed.accountName ?? billed.userId,

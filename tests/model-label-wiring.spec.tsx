@@ -84,10 +84,14 @@ describe('apply() wiring for the model-label seat', () => {
     const { apply } = await import('../src/client/index.tsx')
     apply(ctxFor(slots))
     flush()
-    const entries = (core as unknown as { entries(k: string): { options: Record<string, unknown> }[] }).entries(SLOT)
+    const entries = (core as unknown as { entries(k: string): { options: Record<string, unknown>; inject?: () => Record<string, unknown> }[] }).entries(SLOT)
     expect(entries).toHaveLength(1)
     // No `key` property at all — not `key: undefined`, which a spread could add.
     expect(entries[0]?.options).not.toHaveProperty('key')
+    // Foreign-row delegation is injected rather than imported globally, so the
+    // real registration must carry it (#132).
+    expect(typeof entries[0]?.inject).toBe('function')
+    expect(typeof entries[0]?.inject?.()['renderNext']).toBe('function')
   })
 
   it('registers one entry PER provider id against a keyed host', async () => {

@@ -69,6 +69,8 @@ export const en = {
   'row.diagQuarantineNone': 'none',
   'row.diagHint': 'These values come from this panel\'s latest refresh. Remove account identifiers and personal information in local paths before sharing a report.',
   'row.settingsWriteFailed': 'The setting was not saved: {message}',
+  'row.runtimeVersionMismatch': 'The plugin files were updated to {loaded}, but the running Host still uses {running}. Fully quit and reopen DSH to load the new version.',
+  'row.runtimeVersionUnknown': 'an older build',
   'row.signedOut': 'Not signed in',
   'row.signedOutHint': 'Sign in to the Trae desktop app, then click Detect accounts again to save a plugin-owned credential copy.',
   // A region this build recognizes but cannot serve (issue #66). Shown on the
@@ -595,6 +597,8 @@ export const zh: Record<TraeSettingsKey, string> = {
   'row.diagQuarantineNone': '无',
   'row.diagHint': '这里显示本面板最近一次刷新得到的状态，可用于问题反馈；分享前请隐去账号标识和本机路径中的个人信息。',
   'row.settingsWriteFailed': '设置未能保存：{message}',
+  'row.runtimeVersionMismatch': '插件文件已更新到 {loaded}，但宿主仍在运行 {running}。请完全退出 DSH 后重新打开，以加载新版本。',
+  'row.runtimeVersionUnknown': '旧版本',
   'row.signedOut': '未登录',
   'row.signedOutHint': '请先登录 Trae 桌面端，再点击「重新检测账号」，将登录凭据保存为插件副本。',
   // 本版本识别但不支持的区域（#66）。放在未登录态，因为被排除的账号正是落在这里。

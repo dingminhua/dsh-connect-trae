@@ -52,6 +52,7 @@ import { setSidebarPanelWanted, sidebarPanelEnabledOf } from './panel-switch.ts'
 import { resolveRequestUrl } from './request-url.ts'
 import { busyNotice, checkinTimeoutMs, errorNotice, timeoutNotice, type ClaimNotice } from './checkin-error.ts'
 import type { TraeSettingsKey } from './locales.ts'
+import { PLUGIN_VERSION } from '../version.ts'
 
 /**
  * Failure text of a route: the server's own message when it sent one, else the
@@ -2038,6 +2039,14 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
    */
   const cardBody = (
     <div className="dsm-trae-usage">
+      {loaded !== undefined && loaded.status !== 'error' && loaded.runtimeVersion !== PLUGIN_VERSION
+        ? <p className="dsm-trae-usage-error" role="alert">
+            {t('row.runtimeVersionMismatch', {
+              loaded: PLUGIN_VERSION,
+              running: loaded.runtimeVersion ?? t('row.runtimeVersionUnknown'),
+            })}
+          </p>
+        : null}
       <div className="dsm-trae-tabs" role="tablist" aria-label={title}>
         {TRAE_PANELS.map(item => {
           const regionStatus = statusByRegion[item]

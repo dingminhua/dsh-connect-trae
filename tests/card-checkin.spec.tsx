@@ -256,9 +256,9 @@ describe('TraeUsageCard daily check-in', () => {
     await renderOpen(scope)
 
     const row = accountRow('demo-user')
+    await waitFor(() => { expect(within(row).getByText('row.poolDeviceUsed')).toBeTruthy() })
     expect(within(row).queryByRole('button', { name: /row\.checkin/ })).toBeNull()
     // Not "已签到": this account was never paid, only the machine was spent.
-    expect(within(row).getByText('row.poolDeviceUsed')).toBeTruthy()
     expect(within(row).queryByText('row.poolCheckedIn')).toBeNull()
   })
 

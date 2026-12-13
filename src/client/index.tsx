@@ -30,6 +30,8 @@ import { ComposerPointsGate } from './ComposerPointsGate.tsx'
 import type { ComposerPointsGateProps } from './ComposerPointsGate.tsx'
 import { TRAE_SETTINGS_ID, openPluginSettingsPage } from './settings-route.ts'
 import { MODEL_LABEL_PRIORITY, TRAE_MODEL_LABEL_PROVIDERS, TraeModelLabel } from './TraeModelLabel.tsx'
+import type { ModelLabelProps } from './TraeModelLabel.tsx'
+import { nextForeignLabelEntry, renderDelegatedLabel } from './model-label-delegate.ts'
 import { declaredSlotKind, modelLabelSeats, registerModelLabelSeats } from './model-label-seat.ts'
 import { pickSettingsNamespace } from './settings-namespace.ts'
 import type { TraeUsageCardInjected } from './TraeUsageCard.tsx'
@@ -531,7 +533,8 @@ export function apply(ctx: ClientContext): void {
     const registerModelLabel = (): void => {
       registerSlotEntry(ctx, 'conversation.input.model.label', 'conversation.input.model.label', () => {
         const registry = ctx.slots as unknown as {
-          register(options: { name: string, priority: number, key?: string }, component: unknown): () => void
+          register(options: { name: string, priority: number, key?: string, inject?: () => Record<string, unknown> }, component: unknown): () => void
+          entries(key: string): readonly import('./model-label-delegate.ts').ModelLabelEntryLike[]
         }
         const seats = modelLabelSeats({
           name: 'conversation.input.model.label',
@@ -549,7 +552,21 @@ export function apply(ctx: ClientContext): void {
         // would strand the seats that already landed (their disposers would die
         // with the thrown array), leaving live cells nothing can release — see
         // `registerModelLabelSeats`.
-        return registerModelLabelSeats(seats, seat => registry.register(seat, TraeModelLabel))
+        return registerModelLabelSeats(seats, seat => registry.register({
+          ...seat,
+          inject: () => ({
+            renderNext: (ownerProps: ModelLabelProps) => {
+              const kind = declaredSlotKind(ctx.slots, 'conversation.input.model.label')
+              const next = nextForeignLabelEntry(
+                registry.entries('conversation.input.model.label'),
+                TraeModelLabel,
+                MODEL_LABEL_PRIORITY,
+                kind,
+              )
+              return next === undefined ? undefined : renderDelegatedLabel(next, ownerProps as unknown as Record<string, unknown>)
+            },
+          }),
+        }, TraeModelLabel))
       }, 'model label slot')
     }
 
