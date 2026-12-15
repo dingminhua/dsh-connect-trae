@@ -515,6 +515,94 @@ const PEEK_MAX_BYTES = 262_144
  */
 const PEEK_SETTLE_MS = 2_500
 
+/**
+ * One complete DSML tag, in every spelling the upstream has been seen to emit.
+ *
+ * DeepSeek's V4 family calls tools with its own markup language instead of the
+ * structured `tool_calls` field, and when the surrounding protocol loses the
+ * opening half of that markup only the closing tags arrive — as ordinary
+ * assistant TEXT (issue #118). The bars are FULLWIDTH `｜` (U+FF5C) in what Trae
+ * relayed, single `｜` in DeepSeek's own tokenizer, and ASCII `|` after a
+ * gateway that re-encodes; all three are matched so the detector does not
+ * depend on which transport carried the bytes.
+ */
+const DSML_COMPLETE_TAG = /^<(?:\/)?(?:｜{1,2}|\|{1,2})\s*DSML\s*(?:｜{1,2}|\|{1,2})[^<>]*>/u
+
+/**
+ * The same tag cut off before its `>`.
+ *
+ * Only ever allowed as the LAST piece of the text: it is the tag the upstream
+ * was still writing when it stopped, and a half-written tag in the middle would
+ * mean the answer is prose with markup in it, which is not this defect.
+ */
+const DSML_PARTIAL_TAG = /^<(?:\/)?(?:｜{1,2}|\|{1,2})\s*DSML\s*(?:｜{1,2}|\|{1,2})[^<>]*$/u
+
+/**
+ * A DSML tag that may still be arriving, matched as a PREFIX.
+ *
+ * Used by the peek, not by the final verdict: at this point the text is only
+ * the head of the answer, so "could this still become markup?" is the question
+ * that decides whether to keep reading. Every piece after `<` is optional so a
+ * single `<` counts — and that costs at most one more chunk, because the next
+ * byte decides it.
+ */
+const DSML_TAG_PREFIX = /^<(?:\/)?(?:\|{0,2})(?:[Dd][Ss]?[Mm]?[Ll]?)?(?:\s*\|{0,2})?[^<>]*$/u
+
+/**
+ * How much text the peek will hold while it is still undecided.
+ *
+ * A residue is a few dozen characters; this bound exists so a pathological
+ * answer that opens with `<` and never closes a tag cannot hold the response
+ * headers. Past it the text is treated as a real answer and streams at once.
+ */
+const DSML_RESIDUE_MAX_CHARS = 512
+
+/**
+ * Whether `text` is nothing but DSML markup.
+ *
+ * Issue #118: when this is true the turn was WASTED — the upstream reported
+ * `finish_reason: "stop"` with no `tool_calls`, so nothing downstream can tell
+ * it apart from a model that answered with an empty message. The agent loop
+ * ends, and the residue is written into the history where it reinforces itself.
+ *
+ * The bridge cannot repair the markup: the opening tags never arrived, so there
+ * is nothing to re-parse. Recognising it is what makes a retry possible.
+ *
+ * Whitespace between tags is ignored, because the upstream emits the tags on
+ * their own lines. Anything else — prose before, after, or between them — makes
+ * this false: a turn that also answered was not wasted, and retrying it would
+ * duplicate work.
+ */
+export function looksLikeDsmlResidue(text: string): boolean {
+  let rest = text.trim()
+  if (rest === '') return false
+  let tags = 0
+  while (rest !== '') {
+    const complete = DSML_COMPLETE_TAG.exec(rest)
+    if (complete !== null) {
+      tags += 1
+      rest = rest.slice(complete[0].length).trimStart()
+      continue
+    }
+    return tags > 0 && DSML_PARTIAL_TAG.test(rest)
+  }
+  return tags > 0
+}
+
+/**
+ * Whether the head of an answer could still turn out to be DSML markup.
+ *
+ * Deliberately looser than {@link looksLikeDsmlResidue}: it is asked while the
+ * answer is still arriving, so a partial tag counts and so does a bare `<`.
+ * The cost of being wrong is one more chunk read; the cost of being too strict
+ * is missing the defect, because the residue's first chunk is only
+ * `"\n</｜｜DSML｜｜ invoke"`.
+ */
+function couldBeDsmlResidue(text: string): boolean {
+  if (text.length > DSML_RESIDUE_MAX_CHARS) return false
+  return DSML_TAG_PREFIX.test(text.trimStart())
+}
+
 /** One `reader.read()` result, named here because the DOM lib is not in scope. */
 type ReadableStreamReadResultOf = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>
 
@@ -604,7 +692,8 @@ function replayTraeSource(
  * healthy answer keeps streaming with no buffering beyond the first event.
  */
 async function openTraeSource(response: Response): Promise<
-  { ok: true; source: ReadableStream<Uint8Array> } | { ok: false; status: number; kind: TraeUpstreamErrorKind; message: string }
+  | { ok: true; source: ReadableStream<Uint8Array>; residueOnly: boolean }
+  | { ok: false; status: number; kind: TraeUpstreamErrorKind; message: string }
 > {
   const body = response.body
   if (body === null) return { ok: false, status: 502, kind: 'server', message: 'Trae upstream returned no response body' }
@@ -615,6 +704,19 @@ async function openTraeSource(response: Response): Promise<
   let bytes = 0
   let ended = false
   let pending: Promise<ReadableStreamReadResultOf> | undefined
+  /**
+   * The assistant text seen so far, and what came with it.
+   *
+   * Issue #118: the residue is TEXT, so the peek's old rule — "the first
+   * `delta` means the answer started, stop looking" — stopped exactly one event
+   * too early to see it. Holding the text lets the peek ask a different
+   * question: is this answer still indistinguishable from DSML markup? A real
+   * answer diverges on its first character and is released immediately, so the
+   * extra buffering costs a healthy turn nothing.
+   */
+  let text = ''
+  let sawToolCall = false
+  let sawFinish = false
   /**
    * Absolute deadline for the extra wait, fixed the FIRST time Trae
    * acknowledges the request.
@@ -655,6 +757,18 @@ async function openTraeSource(response: Response): Promise<
           await reader.cancel().catch(() => {})
           return { ok: false, ...classifyTraeFailure(failure), message: describeTraeFailure(failure) }
         }
+        if (decoded.type === 'delta') {
+          // Text is judged below, after every event in this chunk has been
+          // folded in: the residue arrives as several deltas and only the
+          // accumulated text says whether it is still markup.
+          if (decoded.text !== '') text += decoded.text
+          if (normalizeToolCalls(decoded.toolCalls).length > 0) sawToolCall = true
+          // A delta that carries NO text is not an answer by itself: an empty
+          // `response` frame is how the upstream opens a tool call. It must not
+          // release the peek, or the residue's own frames would too.
+          if (decoded.text !== '' && !couldBeDsmlResidue(text)) answered = true
+          continue
+        }
         // Anything Trae itself recognises as OUTPUT means it accepted the
         // request; stop peeking and stream from here. `diagnostic` (`metadata` /
         // `timing_cost`) is deliberately excluded: those arrive BEFORE the
@@ -669,7 +783,17 @@ async function openTraeSource(response: Response): Promise<
         // event too early and turned a rate limit into a mid-stream truncation.
         // The extra waiting this costs is bounded by PEEK_SETTLE_MS, and a
         // genuinely queued request is replayed verbatim from the buffer.
-        if (decoded.type === 'delta' || decoded.type === 'usage' || decoded.type === 'done') answered = true
+        if (decoded.type === 'usage') {
+          // Usage says the upstream finished counting — but issue #118's stream
+          // sends usage BEFORE `done`, and the residue is only complete at the
+          // end, so this alone must not release the peek while the text is
+          // still undecided. It does release it for an answer that already
+          // diverged, which the `text` check above has handled.
+          if (!couldBeDsmlResidue(text)) answered = true
+        } else if (decoded.type === 'done') {
+          sawFinish = true
+          answered = true
+        }
         // Any other RECOGNISED event (`queue`, `progress`, `diagnostic`) proves
         // Trae has begun answering, so from here the peek is on the budget: it
         // keeps waiting for output, but not for minutes. The deadline is stamped
@@ -682,7 +806,19 @@ async function openTraeSource(response: Response): Promise<
     reader.releaseLock()
     return { ok: false, status: 0, kind: 'server', message: `transport error: ${describeFetchError(error)}` }
   }
-  return { ok: true, source: replayTraeSource(buffered, reader, ended, pending) }
+  /**
+   * The verdict, judged on everything the peek saw.
+   *
+   * `sawToolCall` disqualifies it outright: a turn that called a tool did work,
+   * whatever text came with it. Usage does NOT disqualify it — issue #118's own
+   * stream carried `token_usage` before `done`, so requiring its absence would
+   * have missed the exact case this exists for. `sawFinish` IS required, because
+   * a stream the peek simply stopped reading (chunk budget, settle timeout) has
+   * an INCOMPLETE answer, and half a residue is not evidence of the defect — the
+   * replay hands those bytes on untouched, as before.
+   */
+  const residueOnly = sawFinish && !sawToolCall && looksLikeDsmlResidue(text)
+  return { ok: true, source: replayTraeSource(buffered, reader, ended, pending), residueOnly }
 }
 
 /**
@@ -698,7 +834,7 @@ export async function bridgeTraeSoloStreamOrFail(
 ): Promise<TraeChatResult> {
   const opened = await openTraeSource(response)
   if (!opened.ok) return opened
-  return { ok: true, response: bridgeTraeSource(opened.source, model, log) }
+  return { ok: true, response: bridgeTraeSource(opened.source, model, log), residueOnly: opened.residueOnly }
 }
 
 /**
@@ -747,6 +883,21 @@ export function wireTargetsOf(models: readonly { id: string; name: string; wireC
     if (!byName.has(nameKey)) byName.set(nameKey, target)
   }
   return { byId, byName }
+}
+
+/**
+ * How many tools the request declared, read off the body the bridge is about to
+ * send. Returns 0 for a body that is not JSON, which is the safe answer: a retry
+ * is only worth its tokens when the model had something to reach for.
+ */
+function requestToolCount(prepared: string): number {
+  try {
+    const input = JSON.parse(prepared) as Record<string, unknown>
+    const tools = input['tools']
+    return Array.isArray(tools) ? tools.length : 0
+  } catch {
+    return 0
+  }
 }
 
 /** Native SOLO client wrapper used by the loopback OpenAI adapter. */
@@ -894,8 +1045,36 @@ export class TraeSoloBridge implements TraeUpstreamClient {
     } catch {
       return { ok: false, status: 400, kind: 'client', message: 'invalid JSON request' }
     }
-    const result = await this.upstream.chatStream(prepared, signal)
-    if (!result.ok) return result
-    return await bridgeTraeSoloStreamOrFail(result.response, model, this.log)
+    const first = await this.upstream.chatStream(prepared, signal)
+    if (!first.ok) return first
+    const answered = await bridgeTraeSoloStreamOrFail(first.response, model, this.log)
+    if (!answered.ok || answered.residueOnly !== true) return answered
+    /**
+     * Issue #118: the model answered with nothing but its own tool-call markup,
+     * which reached the client as a visible message and ended the turn.
+     *
+     * Retry ONCE, silently, and only when a tool was actually on the table: with
+     * no declared tool the model cannot have been reaching for one, so the
+     * markup is a plain glitch and a second request would only cost tokens.
+     * `prepared` is replayed rather than `bodyJson` — a second pass through the
+     * model-id mapping could rewrite the wire name again, and the retry must ask
+     * the exact question the first attempt asked.
+     *
+     * The first answer is DISCARDED, not forwarded: its bytes are the defect.
+     * If the retry also comes back as residue, that answer is handed over
+     * unchanged — two in a row is not a transient glitch, and inventing a
+     * failure kind here would hand the account pool a failover it cannot fix.
+     */
+    if (signal?.aborted === true) return answered
+    const tools = requestToolCount(prepared)
+    if (tools === 0) return answered
+    await answered.response.body?.cancel().catch(() => {})
+    this.log?.('issue #118: upstream answered with DSML tool-call markup only, retrying the turn once', {
+      model,
+      tools,
+    })
+    const second = await this.upstream.chatStream(prepared, signal)
+    if (!second.ok) return second
+    return await bridgeTraeSoloStreamOrFail(second.response, model, this.log)
   }
 }

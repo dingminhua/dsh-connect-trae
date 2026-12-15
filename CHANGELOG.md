@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+#### 模型只吐工具调用标记时，整轮白跑（issue #118）
+
+**症状。** 上游有时把整轮回答写成一行工具调用标记就结束：客户端收到的是
+
+```
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>
+```
+
+`finish_reason` 是 `stop`，没有 `tool_calls`，没有正文。agent 循环把这行当成模型的正式回答，结束这一轮，把它写进历史；下一轮模型又看到自己的残留，容易复读。现场那次：`inputTokens` 132585，`outputTokens` 42，一轮十几万 token 的上下文换回一行标记。
+
+**为什么不是「解析这个标记」。** 这是 DeepSeek V4 家族的原生工具调用格式（DSML），正常形态由开标签 `<｜DSML｜invoke name="…">` 开始。实际到达的只有**闭合**标签：开标签在链路某一层丢了，没有名字、没有参数，没有任何可解析的东西。所以桥接层修不了它——只能认出「这轮是废的」，然后重问一次。
+
+**做法。** 三处，都在 SOLO 桥里：
+
+- `openTraeSource` 的 peek 原本「第一个 `delta` 就算回答了，停止观察」。残留是**文本**，所以这条规则恰好早了一个事件。现在 peek 累积文本，改问另一个问题：这段东西还有没有可能只是标记？真实回答第一个字符就分叉，立刻放行，健康流不多等一毫秒；只有仍像标记的答案才继续读，上限 `DSML_RESIDUE_MAX_CHARS`（512）字符。
+- `looksLikeDsmlResidue()` 判断「全是标记、没有别的内容」。全角 `｜`（U+FF5C）、单写 `｜`、ASCII `|` 三种拼写都认——取决于哪一层转码过；末尾允许一个没写完的标签，因为答案可能停在标签中间。夹了任何正文就返回 false：那一轮有产出，重试只会重复干活。
+- `TraeSoloBridge.chatStream` 拿到 `residueOnly === true` 时**静默重试一次**。三个条件：请求声明了 tools（没有声明 tools 的轮次模型不可能在伸手要工具，那是纯抖动，重试只烧 token）、调用方没 abort、重试用 `prepared` 而不是 `bodyJson`（第二次过 model-id 映射可能又改写 wire 名，重试必须问一模一样的问题）。第一次的字节直接丢弃——它就是缺陷本身。第二次还是残留就原样交出：连续两次不是瞬时抖动，在这里发明一个 failure kind 只会让账号池做一次修不好的 failover。重试本身打一条日志，含 `DSML`、model 与 tools 数量，事后能看出白跑了几轮。
+
+**代价。** 健康流：零。每轮多出的判断是一次正则前缀匹配。残留流：一次额外请求，换回一轮真实回答。
+
+**验证。** 新增 `tests/issue118-dsml-residue.spec.ts` 27 例（识别 12 例 / peek 7 例 / 重试 8 例），先红后绿。全量 `pnpm run check`：`typecheck` 与 `build` 通过，`vitest run` 130 文件 / 1688 例全过。
+`tests/settings-integration.spec.ts > announces a changed catalog once` 本身不稳定（单跑 3.4–5.0s，同一份代码时红时绿，在未改动的 HEAD 上也会红），与本次改动无关。
+
 ## 4.19.21 (2026-12-14)
 
 ### Fixes
