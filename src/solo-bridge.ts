@@ -610,18 +610,38 @@ export function looksLikeDsmlResidue(text: string): boolean {
  * Whether the head of an answer could still turn out to be DSML markup.
  *
  * Deliberately looser than {@link looksLikeDsmlResidue}: it is asked while the
- * answer is still arriving, so a partial tag counts and so does a bare `<`.
- * The cost of being wrong is one more chunk read; the cost of being too strict
- * is missing the defect, because the residue's first chunk is only
- * `"\n</｜｜DSML｜｜ invoke"`.
+ * answer is still arriving, so a tag that is still being written counts — even a
+ * bare `<`. The cost of being wrong is one more chunk read; the cost of being
+ * too strict is missing the defect entirely.
+ *
+ * It has to consume COMPLETE tags, not just look at the head. An earlier version
+ * tested the whole accumulated text against {@link DSML_TAG_PREFIX}, which does
+ * not admit `>` — so the first finished tag (`</｜｜DSML｜｜ invoke>`) already read
+ * as "not residue", the peek released, `done` had not arrived yet, and
+ * `residueOnly` was false for every stream that delivered the residue in more
+ * than one network chunk. Every residue fixture joined all deltas into a single
+ * chunk, which hid it: only then did `done` land before the release. Real
+ * streams send one delta per chunk.
  */
 function couldBeDsmlResidue(text: string): boolean {
   if (text.length > DSML_RESIDUE_MAX_CHARS) return false
-  const head = text.trimStart()
-  // A tag that already carries an attribute is a real tool call being written
-  // out; there is nothing left to decide, so the peek can release at once.
-  if (DSML_ATTRIBUTE.test(head)) return false
-  return DSML_TAG_PREFIX.test(head)
+  let rest = text.trimStart()
+  while (rest !== '') {
+    const complete = DSML_COMPLETE_TAG.exec(rest)
+    if (complete !== null) {
+      // A tag that already carries an attribute is a real tool call being
+      // written out; there is nothing left to decide, so release at once.
+      if (DSML_ATTRIBUTE.test(complete[0])) return false
+      rest = rest.slice(complete[0].length).trimStart()
+      continue
+    }
+    if (DSML_ATTRIBUTE.test(rest)) return false
+    return DSML_TAG_PREFIX.test(rest)
+  }
+  // Every tag so far is markup with no attributes: still undecided, because a
+  // residue is only confirmed at `done`. Keeping the peek open here is what
+  // makes the verdict possible at all.
+  return true
 }
 
 /** One `reader.read()` result, named here because the DOM lib is not in scope. */
@@ -789,6 +809,15 @@ async function openTraeSource(response: Response): Promise<
           // waiting for `done` would hold the response headers for nothing.
           if (normalizeToolCalls(decoded.toolCalls).length > 0) {
             sawToolCall = true
+            answered = true
+            continue
+          }
+          // A delta carrying REASONING is a thinking model at work: it produced
+          // output, it is just not the answer yet. Holding the headers for the
+          // whole thinking phase would be a real latency regression — measured
+          // at >1s on a stream whose first visible token never came — and no
+          // residue can hide here, because a residue is TEXT.
+          if (decoded.reasoning !== undefined && decoded.reasoning !== '') {
             answered = true
             continue
           }

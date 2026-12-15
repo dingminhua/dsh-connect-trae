@@ -25,10 +25,14 @@
 
 **识别的是残留，不是工具调用。** 带属性的标签（`<｜｜DSML｜｜ invoke name="read" args="{}">`）携带完整的工具名与参数，那是**真的工具调用**，不是 #118 的空壳；把它当残留丢弃再重发，会让工具调用重复执行或直接丢失。所以只要标签里出现任何 `属性=` 就判定为 false。`peek` 同理：属性一出现就立刻放行，不再等流结束。
 
+**判定必须吃掉完整标签。** 第一版把累积文本整体喂给一个不含 `>` 的前缀正则，于是第一个完整标签一出现就判定「不是残留」，peek 放行时 `done` 还没到，判定永远出不来。测试没抓到是因为所有 fixture 都把 5 个 delta 拼成一个 chunk，整段残留在同一块里到达。真实流是一 delta 一块——探针实测那种形状下 `residueOnly` 恒为 false。现在逐个吃掉完整标签，吃干净才算「仍可能是残留」，等 `done` 再定论。
+
+**思考阶段不扣首字节。** 带 `reasoning_content`、`response` 为空的 delta 直接放行：残留是文本，思考里藏不住它，而扣住响应头会让思考模型的整个思考期都看不到字（实测 >1 秒）。
+
 **代价。** 健康流：零。每轮多出的判断是一次正则前缀匹配。残留流：一次额外请求，换回一轮真实回答。
 
-**验证。** 新增 `tests/issue118-dsml-residue.spec.ts` 31 例（识别 15 例 / peek 8 例 / 重试 8 例），先红后绿。全量 `pnpm run check`：`typecheck` 与 `build` 通过，`vitest run` 130 文件 / 1692 例全过。
-`tests/settings-integration.spec.ts > announces a changed catalog once` 本身不稳定（单跑 3.0–5.0s 浮动，同一份代码时红时绿，在未改动的 `be34d37` 上也会红），与本次改动无关。
+**验证。** 新增 `tests/issue118-dsml-residue.spec.ts` 36 例（识别 15 例 / peek 13 例 / 重试 8 例），先红后绿。全量 `pnpm run check`：`typecheck` 与 `build` 通过，`vitest run` 130 文件 / 1697 例中 1696 通过。
+唯一失败 `tests/settings-integration.spec.ts > announces a changed catalog once` 在未改动的 `be34d37` 上连续两次同样失败，与本次改动无关。
 
 ## 4.19.21 (2026-12-14)
 

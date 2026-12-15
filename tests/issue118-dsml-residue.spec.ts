@@ -63,6 +63,29 @@ function healthyStream(): Response {
   return traeStream([outputFrame('好的，我先看一下这个文件。'), DONE_FRAME])
 }
 
+/**
+ * The residue the way a real stream delivers it: one delta per network chunk.
+ *
+ * This is not a variant for its own sake. Every other fixture here joins the
+ * deltas into one `Response` body, so the whole residue is folded in a single
+ * chunk and `done` arrives in that same chunk. A first version of the peek
+ * therefore passed every test while failing on the wire: its "is this still
+ * markup?" test rejected a COMPLETE tag, so the first `</｜｜DSML｜｜ invoke>` read
+ * as a real answer, the peek released before `done`, and `residueOnly` was false
+ * for every stream that split the residue across chunks.
+ */
+function residueStreamPerChunk(): Response {
+  return traeStreamChunks([
+    'event: metadata\ndata: {"name":"trae"}\n\n',
+    outputFrame('\n</｜｜DSML｜｜ invoke'),
+    outputFrame('>\n'),
+    outputFrame('</｜｜DSML｜｜'),
+    outputFrame(' calls'),
+    outputFrame('>'),
+    DONE_FRAME,
+  ])
+}
+
 describe('issue #118: looksLikeDsmlResidue', () => {
   it('recognises the exact residue issue #118 recorded', () => {
     expect(looksLikeDsmlResidue(RESIDUE)).toBe(true)
@@ -146,6 +169,67 @@ describe('issue #118: the peek must look past the first delta', () => {
     expect(result.residueOnly).toBe(true)
   })
 
+  it('reports residueOnly when each delta arrives in its own chunk', async () => {
+    // The shape that actually reaches the wire. See residueStreamPerChunk.
+    const result = await bridgeTraeSoloStreamOrFail(residueStreamPerChunk(), 'deepseek-v4.1-flash')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.residueOnly).toBe(true)
+    await result.response.body?.cancel().catch(() => {})
+  })
+
+  it('reports residueOnly when usage arrives before done, one chunk per delta', async () => {
+    // Issue #118's own stream sent `token_usage` BEFORE `done`; requiring its
+    // absence would have missed the exact case this exists for.
+    const result = await bridgeTraeSoloStreamOrFail(traeStreamChunks([
+      outputFrame('\n</｜｜DSML｜｜ invoke'),
+      outputFrame('>\n'),
+      outputFrame('</｜｜DSML｜｜'),
+      outputFrame(' calls'),
+      outputFrame('>'),
+      'event: usage\ndata: {"token_usage":{"prompt_tokens":132585,"completion_tokens":42}}\n\n',
+      DONE_FRAME,
+    ]), 'deepseek-v4.1-flash')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.residueOnly).toBe(true)
+    await result.response.body?.cancel().catch(() => {})
+  })
+
+  it('reports residueOnly when a real tool call is written across chunks', async () => {
+    // The reverse direction: a call that carries its name must never be
+    // retried, and splitting it across chunks must not turn it into residue.
+    const result = await bridgeTraeSoloStreamOrFail(traeStreamChunks([
+      outputFrame('<｜｜DSML｜｜ invoke'),
+      outputFrame(' name="read"'),
+      outputFrame(' args="{}">'),
+      DONE_FRAME,
+    ]), 'deepseek-v4.1-flash')
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.residueOnly).toBe(false)
+    await result.response.text()
+  })
+
+  it('does not hold a healthy answer that arrives one delta per chunk', async () => {
+    // The per-chunk shape must not cost latency for a real answer either.
+    const result = await Promise.race([
+      bridgeTraeSoloStreamOrFail(traeStreamChunks([
+        outputFrame('好的'),
+        outputFrame('，我先看'),
+        outputFrame('一下这个文件。'),
+        DONE_FRAME,
+      ]), 'm'),
+      new Promise<'timeout'>(resolve => { setTimeout(() => resolve('timeout'), 1_000) }),
+    ])
+    expect(result).not.toBe('timeout')
+    if (result === 'timeout') return
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.residueOnly).toBe(false)
+    await result.response.text()
+  })
+
   it('still replays the residue verbatim, so a caller that does not retry sees today’s bytes', async () => {
     const result = await bridgeTraeSoloStreamOrFail(residueStream(), 'deepseek-v4.1-flash')
     expect(result.ok).toBe(true)
@@ -215,6 +299,31 @@ describe('issue #118: the peek must look past the first delta', () => {
     expect(result.residueOnly).toBe(false)
     // The stream never ends, so reading it would block; releasing the peek is
     // the whole claim, and cancelling keeps the reader from leaking.
+    await result.response.body?.cancel().catch(() => {})
+  })
+
+  it('does not hold a reasoning-only stream waiting for done', async () => {
+    // A thinking model emits reasoning before its first visible token, with
+    // `response: ""`. The old rule ("any delta is an answer") released here; the
+    // text-only rule did not, so the headers were held for the whole thinking
+    // phase. Measured >1s on a stream whose first visible token never came.
+    const encoder = new TextEncoder()
+    const stalling = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(
+          `event: output\ndata: ${JSON.stringify({ response: '', reasoning_content: '让我想想…' })}\n\n`,
+        ))
+      },
+    })
+    const result = await Promise.race([
+      bridgeTraeSoloStreamOrFail(new Response(stalling, { headers: { 'content-type': 'text/event-stream' } }), 'm'),
+      new Promise<'timeout'>(resolve => { setTimeout(() => resolve('timeout'), 1_000) }),
+    ])
+    expect(result).not.toBe('timeout')
+    if (result === 'timeout') return
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.residueOnly).toBe(false)
     await result.response.body?.cancel().catch(() => {})
   })
 
