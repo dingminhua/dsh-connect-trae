@@ -558,6 +558,17 @@ const DSML_TAG_PREFIX = /^<(?:\/)?(?:\|{0,2})(?:[Dd][Ss]?[Mm]?[Ll]?)?(?:\s*\|{0,
 const DSML_RESIDUE_MAX_CHARS = 512
 
 /**
+ * An attribute assignment inside a tag (`name="read"`, `args='{}'`).
+ *
+ * Its presence is what separates issue #118's residue from a REAL tool call
+ * written in the same markup: `</｜｜DSML｜｜ invoke>` carries nothing, while
+ * `<｜｜DSML｜｜ invoke name="read" args="{}">` carries the whole call. Discarding
+ * the second as residue would throw away a tool call that was never re-issued,
+ * so a tag with any attribute disqualifies the answer outright.
+ */
+const DSML_ATTRIBUTE = /\b[A-Za-z_][\w-]*\s*=/u
+
+/**
  * Whether `text` is nothing but DSML markup.
  *
  * Issue #118: when this is true the turn was WASTED — the upstream reported
@@ -571,7 +582,9 @@ const DSML_RESIDUE_MAX_CHARS = 512
  * Whitespace between tags is ignored, because the upstream emits the tags on
  * their own lines. Anything else — prose before, after, or between them — makes
  * this false: a turn that also answered was not wasted, and retrying it would
- * duplicate work.
+ * duplicate work. Neither does a tag carrying attributes (see
+ * {@link DSML_ATTRIBUTE}): that markup still holds a name and arguments, so the
+ * answer is a tool call the bridge must not discard.
  */
 export function looksLikeDsmlResidue(text: string): boolean {
   let rest = text.trim()
@@ -580,10 +593,14 @@ export function looksLikeDsmlResidue(text: string): boolean {
   while (rest !== '') {
     const complete = DSML_COMPLETE_TAG.exec(rest)
     if (complete !== null) {
+      if (DSML_ATTRIBUTE.test(complete[0])) return false
       tags += 1
       rest = rest.slice(complete[0].length).trimStart()
       continue
     }
+    // A half-written tag that already carries an attribute is a call being
+    // written, not the tail of a residue.
+    if (DSML_ATTRIBUTE.test(rest)) return false
     return tags > 0 && DSML_PARTIAL_TAG.test(rest)
   }
   return tags > 0
@@ -600,7 +617,11 @@ export function looksLikeDsmlResidue(text: string): boolean {
  */
 function couldBeDsmlResidue(text: string): boolean {
   if (text.length > DSML_RESIDUE_MAX_CHARS) return false
-  return DSML_TAG_PREFIX.test(text.trimStart())
+  const head = text.trimStart()
+  // A tag that already carries an attribute is a real tool call being written
+  // out; there is nothing left to decide, so the peek can release at once.
+  if (DSML_ATTRIBUTE.test(head)) return false
+  return DSML_TAG_PREFIX.test(head)
 }
 
 /** One `reader.read()` result, named here because the DOM lib is not in scope. */
@@ -762,7 +783,15 @@ async function openTraeSource(response: Response): Promise<
           // folded in: the residue arrives as several deltas and only the
           // accumulated text says whether it is still markup.
           if (decoded.text !== '') text += decoded.text
-          if (normalizeToolCalls(decoded.toolCalls).length > 0) sawToolCall = true
+          // A structured tool call IS an answer, text or no text. Releasing the
+          // peek here is what the old rule did (`delta` meant answered) and it
+          // must keep doing it: a tool-call-only delta carries no text, so
+          // waiting for `done` would hold the response headers for nothing.
+          if (normalizeToolCalls(decoded.toolCalls).length > 0) {
+            sawToolCall = true
+            answered = true
+            continue
+          }
           // A delta that carries NO text is not an answer by itself: an empty
           // `response` frame is how the upstream opens a tool call. It must not
           // release the peek, or the residue's own frames would too.

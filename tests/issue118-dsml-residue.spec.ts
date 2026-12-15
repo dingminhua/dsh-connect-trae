@@ -117,6 +117,25 @@ describe('issue #118: looksLikeDsmlResidue', () => {
     // `<` alone is a model glitch, not this defect.
     expect(looksLikeDsmlResidue('<')).toBe(false)
   })
+
+  it('rejects a real tool call, which carries the name and the arguments', () => {
+    // Review on PR #134: `</｜｜DSML｜｜ invoke>` holds nothing, but
+    // `<｜｜DSML｜｜ invoke name="read" args="{}">` holds the whole call. The
+    // second is a tool call the bridge must not discard and retry — the retry
+    // would re-run it, or lose it entirely if the second answer is prose.
+    expect(looksLikeDsmlResidue('<｜｜DSML｜｜ invoke name="read" args="{}">')).toBe(false)
+    expect(looksLikeDsmlResidue('<｜｜DSML｜｜ invoke name="read">')).toBe(false)
+    expect(looksLikeDsmlResidue('<｜｜DSML｜｜tool_calls> <｜｜DSML｜｜ invoke name="read" args="{}">')).toBe(false)
+  })
+
+  it('rejects a half-written tool call, which already has its name', () => {
+    expect(looksLikeDsmlResidue('<｜｜DSML｜｜ invoke name="read" args="{\\"pa')).toBe(false)
+  })
+
+  it('still accepts a nameless wrapper tag, which is what #118 actually saw', () => {
+    expect(looksLikeDsmlResidue('<｜｜DSML｜｜tool_calls>')).toBe(true)
+    expect(looksLikeDsmlResidue('<｜｜DSML｜｜ invoke>')).toBe(true)
+  })
 })
 
 describe('issue #118: the peek must look past the first delta', () => {
@@ -170,6 +189,33 @@ describe('issue #118: the peek must look past the first delta', () => {
     if (!result.ok) return
     expect(result.residueOnly).toBe(false)
     await result.response.text()
+  })
+
+  it('releases the peek on a tool-call-only delta, without waiting for done', async () => {
+    // Review on PR #134: a delta that carries `tool_calls` and no text is an
+    // answer. Before this, only text released the peek, so a tool call held the
+    // response headers until `done`/usage/settle — the old rule released here
+    // and that behaviour has to survive. The stream never sends `done`.
+    const encoder = new TextEncoder()
+    const stalling = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(
+          'event: output\ndata: {"response":"","tool_calls":[{"index":0,"id":"call-1","type":"function","function_call":{"name":"read","arguments":"{}"}}]}\n\n',
+        ))
+      },
+    })
+    const result = await Promise.race([
+      bridgeTraeSoloStreamOrFail(new Response(stalling, { headers: { 'content-type': 'text/event-stream' } }), 'm'),
+      new Promise<'timeout'>(resolve => { setTimeout(() => resolve('timeout'), 1_000) }),
+    ])
+    expect(result).not.toBe('timeout')
+    if (result === 'timeout') return
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.residueOnly).toBe(false)
+    // The stream never ends, so reading it would block; releasing the peek is
+    // the whole claim, and cancelling keeps the reader from leaking.
+    await result.response.body?.cancel().catch(() => {})
   })
 
   it('does not hold a healthy answer waiting for the stream to end', async () => {
