@@ -8,7 +8,7 @@ import { parseTraeActivityDiscount, type TraeActivityDiscount } from './promo.ts
 import { assertSupportedRegion, REGION_GATEWAYS, TRAE_ENTERPRISE_HOST, regionOfCredential, type TraeRegion } from './region.ts'
 import { parseReasoningCapability, type TraeReasoningCapability } from './reasoning.ts'
 import { describeFetchError } from './fetch-error.ts'
-import type { TraeChatResult, TraeUpstreamErrorKind } from './upstream.ts'
+import type { TraeChatResult, TraeSessionUsage, TraeUpstreamErrorKind } from './upstream.ts'
 
 /**
  * Wire name of the default SOLO chat function.
@@ -91,6 +91,15 @@ export { TRAE_SOLO_FUNCTION }
 export const TRAE_DIRECTORY_FUNCTIONS: Readonly<Record<TraeRegion, readonly string[]>> = TRAE_CHANNEL_PRIORITY
 export const TRAE_SOLO_CHAT_PATH = '/api/agent/v3/llm_utils_chat'
 export const TRAE_SOLO_MODELS_PATH = '/api/ide/v1/get_detail_param'
+/**
+ * Trae's commercial billing record for one SOLO request (issue #136).
+ *
+ * The SSE `token_usage` event is known to report `cache_read_input_tokens: 0`
+ * while this record carries the real `extra_info.cache_read_token`. Only the
+ * CN consumer route has been verified, so the lookup below stays off for the
+ * enterprise and international routes.
+ */
+export const TRAE_SESSION_USAGE_PATH = '/api/v1/commercial/get_session_usage'
 
 function classify(status: number): TraeUpstreamErrorKind {
   if (status === 401 || status === 403) return 'authentication'
@@ -537,6 +546,71 @@ export class TraeSoloUpstreamClient {
       body: text,
     })
     return { ok: false, status: response.status, kind: classify(response.status), message: text || `Trae SOLO returned HTTP ${response.status}` }
+  }
+
+  /**
+   * Read the billing-side cache counters for one completed request (issue #136).
+   *
+   * Measured on a CN consumer credential: SSE `token_usage` reported
+   * `cache_read_input_tokens: 0` for a 4,035-token prompt, while the same
+   * `session_id` in this endpoint reported `cache_read_token: 3968`. The
+   * caller must match `input_token` / `output_token` against the SSE usage
+   * before trusting the cache number; this method only returns the raw record
+   * when its shape is valid. Any failure returns `undefined` so the chat
+   * stream keeps its original usage.
+   *
+   * Only the CN consumer route is supported: the enterprise gateway and the
+   * international pay/chat hosts have not been verified for this endpoint.
+   */
+  async sessionUsage(sessionId: string, signal?: AbortSignal): Promise<TraeSessionUsage | undefined> {
+    if (this.options.route === 'enterprise' || typeof sessionId !== 'string' || sessionId === '') return undefined
+    let credential: TraeCredential
+    let identity: TraeIdentity
+    let base: string
+    try {
+      const resolved = await Promise.all([this.options.credential(), this.options.identity()])
+      credential = resolved[0]
+      identity = resolved[1]
+      if (regionOfCredential(credential) !== 'cn') return undefined
+      assertSupportedRegion(regionOfCredential(credential))
+      base = this.options.baseUrl ?? this.chatBaseOf(credential)
+    } catch {
+      return undefined
+    }
+    try {
+      const response = await this.fetchImpl(traeEndpoint(base, TRAE_SESSION_USAGE_PATH), {
+        method: 'POST',
+        headers: { ...buildTraeCnHeaders(credential, identity), Accept: 'application/json' },
+        body: JSON.stringify({ session_id: sessionId }),
+        signal: signal ?? AbortSignal.timeout(1_000),
+      })
+      if (!response.ok) return undefined
+      const document = await response.json() as Record<string, unknown>
+      const rawSession = document['user_usage_group_by_session']
+      if (typeof rawSession !== 'object' || rawSession === null || Array.isArray(rawSession)) return undefined
+      const session = rawSession as Record<string, unknown>
+      // A late or mismatched record belongs to another request; never attribute
+      // its cache numbers to this turn.
+      if (session['session_id'] !== sessionId) return undefined
+      const rawExtra = session['extra_info']
+      if (typeof rawExtra !== 'object' || rawExtra === null || Array.isArray(rawExtra)) return undefined
+      const extra = rawExtra as Record<string, unknown>
+      const input = extra['input_token']
+      const output = extra['output_token']
+      const cached = extra['cache_read_token']
+      const write = extra['cache_write_token']
+      if (typeof input !== 'number' || !Number.isFinite(input) || input <= 0) return undefined
+      if (typeof output !== 'number' || !Number.isFinite(output) || output < 0) return undefined
+      if (typeof cached !== 'number' || !Number.isFinite(cached) || cached < 0 || cached > input) return undefined
+      return {
+        inputTokens: input,
+        outputTokens: output,
+        cacheReadTokens: cached,
+        ...typeof write === 'number' && Number.isFinite(write) && write >= 0 ? { cacheWriteTokens: write } : {},
+      }
+    } catch {
+      return undefined
+    }
   }
 
   /** Chat gateway for this client's pinned route. */

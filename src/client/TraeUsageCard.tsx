@@ -473,6 +473,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
    */
   const optimisticSettings = useRef<{
     showPointsInMainUi?: boolean | undefined
+    cacheUsageBackfill?: boolean | undefined
     refreshIntervalMinutes?: TraeRefreshIntervalMinutes | undefined
   }>({})
   /** True while a preference is crossing the wire; serializes both writers. */
@@ -556,6 +557,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
      * cannot end up on a cadence the write path would have refused.
      */
     refreshIntervalMinutes: refreshIntervalMinutesOf(settingsScope?.getSnapshot().value),
+    cacheUsageBackfill: (unwrapVolatileDeep(settingsScope?.getSnapshot().value) as { cacheUsageBackfill?: unknown } | null)?.cacheUsageBackfill === true,
   }
   /**
    * Ids for the block's label/hint wiring. `useId`, not constants: DSH can mount
@@ -570,6 +572,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
    */
   const settingsEdits = {
     showPointsInMainUi: optimisticSettings.current.showPointsInMainUi ?? committedSettings.showPointsInMainUi,
+    cacheUsageBackfill: optimisticSettings.current.cacheUsageBackfill ?? committedSettings.cacheUsageBackfill,
     refreshIntervalMinutes: optimisticSettings.current.refreshIntervalMinutes ?? committedSettings.refreshIntervalMinutes,
   }
   const settingsIds = useId()
@@ -601,7 +604,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
    * snaps it back instead of leaving the box claiming a value that never landed.
    */
   const writePreference = async (
-    field: 'showPointsInMainUi',
+    field: 'showPointsInMainUi' | 'cacheUsageBackfill',
     value: boolean,
   ): Promise<void> => {
     if (settingsScope === undefined || settingsScope.getSnapshot().writable !== true) return
@@ -611,7 +614,9 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
     setSettingsRevision(revision => revision + 1)
     try {
       await writeSettingsField(settingsScope, field, value,
-        readBack => (unwrapVolatileDeep(readBack) as { showPointsInMainUi?: unknown } | null)?.showPointsInMainUi === value)
+        readBack => field === 'showPointsInMainUi'
+          ? (unwrapVolatileDeep(readBack) as { showPointsInMainUi?: unknown } | null)?.showPointsInMainUi === value
+          : (unwrapVolatileDeep(readBack) as { cacheUsageBackfill?: unknown } | null)?.cacheUsageBackfill === value)
     } catch (error: unknown) {
       if (mounted.current) setWriteError(error instanceof Error ? error.message : t('row.requestFailed'))
     } finally {
@@ -2205,6 +2210,8 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
           sidebarPanelOn={sidebarPanelOn}
           sidebarPanelBusy={sidebarPanelBusy}
           onToggleSidebarPanel={value => { void writeSidebarPanel(value) }}
+          cacheUsageBackfillOn={settingsEdits.cacheUsageBackfill}
+          onToggleCacheUsageBackfill={value => { void writePreference('cacheUsageBackfill', value) }}
           savingPreferences={savingSettings}
           creditsLabelId={creditsLabelId}
           creditsHintId={creditsHintId}
@@ -2281,6 +2288,8 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
           sidebarPanelOn={sidebarPanelOn}
           sidebarPanelBusy={sidebarPanelBusy}
           onToggleSidebarPanel={value => { void writeSidebarPanel(value) }}
+          cacheUsageBackfillOn={settingsEdits.cacheUsageBackfill}
+          onToggleCacheUsageBackfill={value => { void writePreference('cacheUsageBackfill', value) }}
           savingPreferences={savingSettings}
           creditsLabelId={creditsLabelId}
           creditsHintId={creditsHintId}

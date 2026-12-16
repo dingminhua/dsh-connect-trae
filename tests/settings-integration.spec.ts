@@ -21,7 +21,7 @@ function liveOf<T>(field: () => T): { get: () => T } {
  * The plugin's schema marks exactly these fields volatile — the only fields
  * the 0.1.7 settings write gate accepts (matches `asVolatile` in `src/index.ts`).
  */
-const VOLATILE_FIELDS = new Set(['authFile', 'edition', 'accounts', 'regions', 'showPointsInMainUi'])
+const VOLATILE_FIELDS = new Set(['authFile', 'edition', 'accounts', 'regions', 'showPointsInMainUi', 'cacheUsageBackfill'])
 
 /**
  * 0.1.7-shaped in-memory settings service.

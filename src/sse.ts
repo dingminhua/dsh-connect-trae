@@ -111,7 +111,9 @@ export type TraeStreamEvent =
     /**
      * `metadata.prompt_cache_pool_record`. `null` is a real, observed value
      * (100% of measured requests on 2026-10-28) and means the upstream attached
-     * no cache pool; it is kept distinct from "the field was absent".
+     * no cache pool; it is kept distinct from "the field was absent". It is NOT
+     * a verdict on cache hits: issue #136 measured a zero SSE cache counter
+     * while the billing record for the same request proved cached input.
      */
     promptCachePoolRecord?: unknown
     /** `timing_cost.name`, e.g. `llm_raw_chat_v2`. */

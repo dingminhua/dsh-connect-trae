@@ -49,6 +49,28 @@ export class TraeStreamFailure extends Error {
 
 export interface TraeUpstreamClient {
   chatStream(bodyJson: string, signal?: AbortSignal): Promise<TraeChatResult>
+  /**
+   * Optional cache accounting for one completed request (issue #136).
+   *
+   * The SOLO `token_usage` event may carry `cache_read_input_tokens: 0` even
+   * when the same request was billed with cached input; Trae's commercial
+   * session-usage record is the authoritative source. A client that can read
+   * it exposes this lookup; the bridge opts in through
+   * `TraeSoloBridge`'s `cacheUsageBackfill` switch and always fails open.
+   */
+  sessionUsage?(sessionId: string, signal?: AbortSignal): Promise<TraeSessionUsage | undefined>
+}
+
+/** Billing-side cache accounting for one SOLO request (issue #136). */
+export interface TraeSessionUsage {
+  /** `extra_info.input_token`: must equal the SSE `prompt_tokens`. */
+  inputTokens: number
+  /** `extra_info.output_token`: must equal the SSE `completion_tokens`. */
+  outputTokens: number
+  /** `extra_info.cache_read_token`: the real cache-hit counter. */
+  cacheReadTokens: number
+  /** `extra_info.cache_write_token`, when the billing record carries it. */
+  cacheWriteTokens?: number
 }
 
 /**

@@ -22,6 +22,14 @@ Remote 目录可见不代表 v3 SOLO 有独立 `config_name`。插件不会把 `
 
 ### Fixes
 
+#### 缓存命中恒为 0 时，可由计费记录回填（issue #136，默认关闭）
+
+**症状。** 长会话里 Trae 的 `cacheReadTokens` 始终为 0；实测同一 `session_id` 的 SSE `token_usage` 报 `prompt_tokens=4035`、`cache_read_input_tokens=0`，而 `get_session_usage` 的 `extra_info` 是 `input_token=4035`、`output_token=11`、`cache_read_token=3968`。缓存确实命中，是 SSE 漏报；`prompt_cache_pool_record: null` 不能证明没有缓存。
+
+**做法。** 新增可选 `Config.cacheUsageBackfill`（默认关闭，设置页「能力」区可切换）。开启后，只有当 SSE `usage` 存在、`prompt_tokens_details.cached_tokens === 0` 且流里带有 `metadata.session_id` 时，桥接层才在发出 final usage chunk 前调用 `TraeSoloUpstreamClient.sessionUsage()`：查询 CN 个人账号的 `POST /api/v1/commercial/get_session_usage`，严格校验 `input_token` / `output_token` 与 SSE 的 `prompt_tokens` / `completion_tokens` 完全一致，并且不覆盖任何非零缓存计数。最多 2 次尝试、总预算 1.5 秒；超时、字段不一致、非 CN 路由或接口失败都静默保留 SSE 原始值。未开启时零额外请求。
+
+**测试。** 新增 `tests/cache-backfill.spec.ts` 11 例：匹配回填、保留非零读/写、无 session id、token 不一致重试、请求失败与超时失败开放、开关默认关闭、客户端解析与 CN-only 限制；`tests/card-cache-backfill-switch.spec.tsx` 2 例覆盖设置页开关与落盘。`pnpm run typecheck`、`build` 通过；全量 `vitest run` 133 文件 / 1713 例通过；`verify:privacy` 17 项通过。
+
 #### 模型只吐工具调用标记时，整轮白跑（issue #118）
 
 **症状。** 上游有时把整轮回答写成一行工具调用标记就结束：客户端收到的是
