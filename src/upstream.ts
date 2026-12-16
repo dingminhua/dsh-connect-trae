@@ -8,7 +8,14 @@ export type TraeUpstreamErrorKind =
   | 'unconfigured'
 
 export type TraeChatResult =
-  | { ok: true; response: Response }
+  /**
+   * `residueOnly` says the answer is nothing but DeepSeek's own tool-call
+   * markup with no structured `tool_calls` — issue #118, a turn that looks like
+   * a normal `stop` and is therefore wasted. Only the SOLO bridge can tell, and
+   * only the bridge class acts on it (one transparent retry); the flag rides
+   * along so that decision is made where the request body is still in hand.
+   */
+  | { ok: true; response: Response; residueOnly?: boolean }
   | { ok: false; status: number; kind: TraeUpstreamErrorKind; message: string }
 
 /**
