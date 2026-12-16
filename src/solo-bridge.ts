@@ -944,6 +944,36 @@ export function wireTargetsOf(models: readonly { id: string; name: string; wireC
 }
 
 /**
+ * Mirror historical `reasoning_content` onto `reasoning` when the latter is
+ * absent (issue #137).
+ *
+ * The CN gateway forwards both spellings, but the model only recalls the
+ * `reasoning` field in the live four-arm comparison documented by
+ * dsh-connect-workbuddy#390. pi-ai's OpenAI serializer writes this vendor's
+ * history thinking as `reasoning_content`; without the mirror, every prior
+ * thinking block silently vanishes from the model's context after a tool call.
+ *
+ * Only an ABSENT `reasoning` field is filled. An existing value — including an
+ * explicit empty string, null, or a non-string value — remains the caller's.
+ */
+function mirrorReasoningContentField(input: Record<string, unknown>): boolean {
+  const messages = input['messages']
+  if (!Array.isArray(messages)) return false
+  let changed = false
+  for (const value of messages) {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) continue
+    const message = value as Record<string, unknown>
+    if (message['role'] !== 'assistant') continue
+    const reasoning = message['reasoning_content']
+    if (typeof reasoning !== 'string' || reasoning === '') continue
+    if (message['reasoning'] !== undefined) continue
+    message['reasoning'] = reasoning
+    changed = true
+  }
+  return changed
+}
+
+/**
  * How many tools the request declared, read off the body the bridge is about to
  * send. Returns 0 for a body that is not JSON, which is the safe answer: a retry
  * is only worth its tokens when the model had something to reach for.
@@ -1100,6 +1130,10 @@ export class TraeSoloBridge implements TraeUpstreamClient {
         else if (!allowed.includes(requested)) delete input['reasoning_effort']
         prepared = JSON.stringify(input)
       }
+      // Issue #137: keep the model's own earlier thinking reachable after a
+      // tool call. This runs after every rewrite above so no later pass can
+      // strip the mirrored field.
+      if (mirrorReasoningContentField(input)) prepared = JSON.stringify(input)
     } catch {
       return { ok: false, status: 400, kind: 'client', message: 'invalid JSON request' }
     }

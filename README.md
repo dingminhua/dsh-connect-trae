@@ -217,6 +217,8 @@ Trae does not serve this model under the SOLO function the request used
 
 如果你现在就要用这 3 个模型，请直接在 **Trae IDE 本体**中使用。
 
+> **带日期后缀的 Remote 快照模型**（例如 `deepseek-v4.1-flash-1214`）可能出现在 Remote 目录里，但没有独立的 v3 SOLO `config_name`。插件不会把它静默别名到 base 模型，因为选择器会显示 1214、实际却可能运行 base 权重。若你明确接受使用 base，可在该行手动设置相同的 `wireConfigName` / `wireFunction`；要独立使用快照权重，需要 Trae 开放对应 v3 config，或插件接入 v5 SOLO agent 通道。
+
 ## 最大输出与上下文预算
 
 模型卡上的「最大输出」来自 Trae `get_detail_param` 的 `model_detail_list[].max_tokens` —— 上游**是**发布这个值的（CN 实测 80/80 config 都带）。4.0.1 起它随目录合并一路带到卡片、`/models/refresh` 与 DSH 模型注册；此前合并层漏传了这个字段，整区模型全部显示空白（issue #42，诊断见 `docs/ISSUE42_DIAGNOSIS.md`）。**仍然空白的行是诚实的**：目录里有、但 SOLO 名单里没有对应 config 的模型（上面那 3 个 TraeCode 通道行）拿不到任何候选值，宁可空白也不编一个上限。这个值是元数据，插件不把它写进请求体（输出上限由 Trae 服务端决定）。

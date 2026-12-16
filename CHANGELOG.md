@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.19.22 (2026-12-16)
+
+### Fixes
+
+#### 模型只吐 DSML 工具调用标记时静默重试一轮（PR #134 / issue #118）
+
+SOLO 桥在 `writeHead` 之前识别「有 tools、无工具调用、只有 DSML 标记、已 done」的响应，丢弃后重试一次。真实分块、usage-before-done、tool-call-only、reasoning-only、带属性开标签均有回归；健康流仍在首个有效 delta 立即放行，不等待整条流结束。
+
+#### 历史 reasoning 镜像到网关实际读取的字段（issue #137）
+
+CN 网关会转发 `reasoning_content`，但模型在四臂对照中只回忆 `reasoning` 字段。现在 SOLO 请求在发送前把历史 assistant 的 `reasoning_content` 镜像到缺失的 `reasoning`；已有值（包括空串、null、非字符串）不覆盖，非 assistant 与空 reasoning 不处理。
+
+### Docs
+
+#### 说明带日期后缀 Remote 快照模型的限制（issue #135）
+
+Remote 目录可见不代表 v3 SOLO 有独立 `config_name`。插件不会把 `deepseek-v4.1-flash-1214` 静默别名到 base，以免选择器显示 1214、实际却运行 base 权重；README 记录了显式绕过与真正支持所需条件。
+
 ## Unreleased
 
 ### Fixes
