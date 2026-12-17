@@ -178,6 +178,28 @@ describe('cache usage backfill (issue #136)', () => {
     expect(usageOf(await on.response.text())['prompt_tokens_details']).toEqual({ cached_tokens: 80, cache_write_tokens: 0 })
     expect(sessionUsage).toHaveBeenCalledTimes(1)
   })
+
+  it('does not query billing for an answer discarded as DSML residue (issue #118)', async () => {
+    const lookup = vi.fn<Lookup>(async () => ({ inputTokens: 100, outputTokens: 5, cacheReadTokens: 80 }))
+    const result = await bridgeTraeSoloStreamOrFail(
+      traeStream([
+        METADATA,
+        event('output', { response: '\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>' }),
+        event('token_usage', ZERO_CACHE_USAGE),
+        DONE,
+      ]),
+      'm',
+      undefined,
+      lookup,
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.residueOnly).toBe(true)
+    // The caller (#118) discards these bytes and retries; the billing lookup
+    // must not be spent on a response that is never delivered.
+    expect(await result.response.text()).toContain('</｜｜DSML｜｜ invoke')
+    expect(lookup).not.toHaveBeenCalled()
+  })
 })
 
 describe('TraeSoloUpstreamClient.sessionUsage', () => {
@@ -207,15 +229,15 @@ describe('TraeSoloUpstreamClient.sessionUsage', () => {
         return new Response(JSON.stringify({
           user_usage_group_by_session: {
             session_id: 'sid-1',
-            extra_info: { input_token: 4035, output_token: 11, cache_read_token: 3968, cache_write_token: 0 },
+            extra_info: { input_token: 5120, output_token: 8, cache_read_token: 4096, cache_write_token: 0 },
           },
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       },
     })
     await expect(client.sessionUsage('sid-1')).resolves.toEqual({
-      inputTokens: 4035,
-      outputTokens: 11,
-      cacheReadTokens: 3968,
+      inputTokens: 5120,
+      outputTokens: 8,
+      cacheReadTokens: 4096,
       cacheWriteTokens: 0,
     })
     expect(calls).toEqual([{
@@ -231,7 +253,7 @@ describe('TraeSoloUpstreamClient.sessionUsage', () => {
       fetchImpl: async () => new Response(JSON.stringify({
         user_usage_group_by_session: {
           session_id: 'another-session',
-          extra_info: { input_token: 4035, output_token: 11, cache_read_token: 3968 },
+          extra_info: { input_token: 5120, output_token: 8, cache_read_token: 4096 },
         },
       }), { status: 200, headers: { 'content-type': 'application/json' } }),
     })

@@ -551,9 +551,10 @@ export class TraeSoloUpstreamClient {
   /**
    * Read the billing-side cache counters for one completed request (issue #136).
    *
-   * Measured on a CN consumer credential: SSE `token_usage` reported
-   * `cache_read_input_tokens: 0` for a 4,035-token prompt, while the same
-   * `session_id` in this endpoint reported `cache_read_token: 3968`. The
+   * Measured on a CN consumer credential (synthetic numbers shown): SSE
+   * `token_usage` reported `cache_read_input_tokens: 0` for a 5,120-token
+   * prompt, while the same `session_id` in this endpoint reported
+   * `cache_read_token: 4096`. The
    * caller must match `input_token` / `output_token` against the SSE usage
    * before trusting the cache number; this method only returns the raw record
    * when its shape is valid. Any failure returns `undefined` so the chat

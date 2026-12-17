@@ -1014,7 +1014,14 @@ export async function bridgeTraeSoloStreamOrFail(
 ): Promise<TraeChatResult> {
   const opened = await openTraeSource(response)
   if (!opened.ok) return opened
-  return { ok: true, response: bridgeTraeSource(opened.source, model, log, sessionUsage), residueOnly: opened.residueOnly }
+  // Issue #118: the bridge discards this answer and retries it silently. Do not
+  // spend the billing lookup (up to two attempts / 1.5s) on a response that can
+  // never be delivered, then pay for the retry again.
+  return {
+    ok: true,
+    response: bridgeTraeSource(opened.source, model, log, opened.residueOnly === true ? undefined : sessionUsage),
+    residueOnly: opened.residueOnly,
+  }
 }
 
 /**
@@ -1125,7 +1132,7 @@ export class TraeSoloBridge implements TraeUpstreamClient {
     private readonly log?: (message: string, detail?: unknown) => void,
     /**
      * Whether to backfill cache counters from the billing record after a SOLO
-     * stream (issue #136). Opt-in because it adds one billing POST to turns
+     * stream (issue #136). Opt-in because it can add up to two billing POSTs to turns
      * whose SSE cache counter is zero; read per turn so a settings write takes
      * effect without rebuilding the provider stack.
      */

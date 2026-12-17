@@ -352,8 +352,8 @@ export interface Config {
    * Trae's SSE `token_usage` can report `cache_read_input_tokens: 0` even when
    * the billing record for the same `session_id` shows cached input. When this
    * switch is on, a turn whose SSE cache counter is zero queries
-   * `get_session_usage` once (bounded, fails open) before the final usage
-   * chunk. OFF by default because that is one extra POST on zero-cache turns;
+   * `get_session_usage` (bounded, fails open) before the final usage
+   * chunk. OFF by default because that can cost up to two extra POSTs on zero-cache turns;
    * only the CN consumer route has been verified for the endpoint.
    */
   cacheUsageBackfill?: boolean
@@ -696,14 +696,15 @@ export const Config: z<Config> = z.object({
       .default(false)
       .description('在 DSH 侧边栏显示「Trae」面板：点开是这张卡片的整页版。默认关闭——这一行占的是所有插件共用的全局侧边栏座位，而「插件」页本来就能看到同样的内容。点一下即生效，不用保存。'),
   ) as unknown as z<boolean>,
-  // Issue #136: SSE can say cache_read=0 while the billing record says 3968.
-  // The endpoint costs one extra POST on zero-cache turns, so it is opt-in and
+  // Issue #136: SSE can say cache_read=0 while the billing record says 4096
+  // (synthetic example; the shape is what matters).
+  // The endpoint costs up to two extra POSTs on zero-cache turns, so it is opt-in and
   // must be visible to the settings form (a field absent from this schema is
   // dropped on every save).
   cacheUsageBackfill: asVolatile(
     z.boolean()
       .default(false)
-      .description('缓存用量回填：SSE 的缓存计数为 0 时，额外查询一次计费接口补全缓存命中统计。仅支持国内个人账号；默认关闭，开启后每次零命中请求会多一次 POST。'),
+      .description('缓存用量回填：SSE 的缓存计数为 0 时，最多尝试 2 次、总预算 1.5 秒查询计费接口补全缓存命中统计。仅支持国内个人账号；默认关闭。'),
   ),
   // How often the plugin refreshes on its own, in MINUTES (see
   // `Config.refreshIntervalMinutes`). Volatile for the same reason as the two
