@@ -123,6 +123,13 @@ export interface TraeAccountPanelProps {
   sidebarPanelOn: boolean
   sidebarPanelBusy: boolean
   onToggleSidebarPanel(value: boolean): void
+  /**
+   * The OPT-IN billing cache backfill (`Config.cacheUsageBackfill`), committed
+   * plus in-flight, and its writer. Region-agnostic like the other global
+   * switches; only the CN consumer route actually performs the extra lookup.
+   */
+  cacheUsageBackfillOn: boolean
+  onToggleCacheUsageBackfill(value: boolean): void
   /** Where the readout sits for THIS panel. */
   creditPosition: TraeCreditPosition
   onCreditPositionChange(position: TraeCreditPosition): void
@@ -259,6 +266,7 @@ export function TraeAccountPanel({
   showPointsInMainUi, onToggleShowPoints, creditPosition, onCreditPositionChange,
   refreshIntervalMinutes, onRefreshIntervalChange,
   sidebarPanelOn, sidebarPanelBusy, onToggleSidebarPanel,
+  cacheUsageBackfillOn, onToggleCacheUsageBackfill,
   savingPreferences, creditsLabelId, creditsHintId,
   rows, busy, rescanNote, onRescan, switchingAccount, onSwitchAccount, onClaim, onTransferChanged,
   poolDetails, poolClaims, models = [], deviceClaimed = false,
@@ -415,6 +423,21 @@ export function TraeAccountPanel({
           <span className="dsm-trae-pref-copy">
             <span className="dsm-trae-pref-label">{t('row.sidebarPanelLabel')}</span>
             <span className="dsm-trae-pref-hint">{t('row.sidebarPanelHint')}</span>
+          </span>
+        </label>
+        {/* Issue #136: the billing lookup costs one extra POST on zero-cache
+            turns, so it is opt-in and named for what it actually does. */}
+        <label className="dsm-trae-pref" title={t('row.cacheUsageBackfillHint')}>
+          <input
+            type="checkbox"
+            className="dsm-trae-pref-check"
+            checked={cacheUsageBackfillOn}
+            disabled={!writable || savingPreferences}
+            onChange={event => { onToggleCacheUsageBackfill(event.currentTarget.checked) }}
+          />
+          <span className="dsm-trae-pref-copy">
+            <span className="dsm-trae-pref-label">{t('row.cacheUsageBackfillLabel')}</span>
+            <span className="dsm-trae-pref-hint">{t('row.cacheUsageBackfillHint')}</span>
           </span>
         </label>
         {/* ICON STYLE — the plugin's appearance, so it belongs with the other
@@ -665,4 +688,3 @@ export function TraeAccountPanel({
     </>
   )
 }
-

@@ -530,6 +530,8 @@ export const en = {
   'row.pageBack': 'Back to conversation',
   'row.sidebarPanelLabel': 'Show Trae in the sidebar',
   'row.sidebarPanelHint': 'Show the Trae settings entry in the sidebar, disabled by default. Changes take effect immediately; disabling it returns an open settings page to the conversation.',
+  'row.cacheUsageBackfillLabel': 'Backfill cache usage from billing',
+  'row.cacheUsageBackfillHint': 'When SSE reports zero cache hits, query Trae\'s billing record (at most 2 attempts, 1.5s total budget) for the real cached-token count. Only CN personal accounts are supported; off by default.',
 } as const
 
 export type TraeSettingsKey = keyof typeof en
@@ -1009,4 +1011,6 @@ export const zh: Record<TraeSettingsKey, string> = {
   'row.pageBack': '返回会话',
   'row.sidebarPanelLabel': '在侧边栏显示 Trae',
   'row.sidebarPanelHint': '在侧边栏显示 Trae 设置入口，默认关闭。开关即时生效；关闭时，已打开的设置页会返回对话。',
+  'row.cacheUsageBackfillLabel': '缓存用量回填',
+  'row.cacheUsageBackfillHint': 'SSE 缓存命中为 0 时，最多尝试 2 次、总预算 1.5 秒查询计费接口补全真实的缓存 token 数。仅支持国内个人账号；默认关闭。',
 }

@@ -38,7 +38,7 @@ function liveOf<T>(field: () => T): { get: () => T } {
   return { get: field }
 }
 
-const VOLATILE_FIELDS = new Set(['authFile', 'edition', 'accounts', 'regions', 'showPointsInMainUi'])
+const VOLATILE_FIELDS = new Set(['authFile', 'edition', 'accounts', 'regions', 'showPointsInMainUi', 'cacheUsageBackfill'])
 
 /** 0.1.7-shaped in-memory settings service (same contract as settings-integration.spec.ts). */
 class MemorySettings extends Service {

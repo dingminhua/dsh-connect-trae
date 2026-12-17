@@ -6,7 +6,10 @@ import type { ToolCallDefect, ToolCallDraft } from './tool-call-completeness.ts'
 import { describeFetchError } from './fetch-error.ts'
 import { TraeStreamFailure } from './upstream.ts'
 import type { TraeCatalog } from './catalog.ts'
-import type { TraeChatResult, TraeUpstreamClient, TraeUpstreamErrorKind } from './upstream.ts'
+import type { TraeChatResult, TraeSessionUsage, TraeUpstreamClient, TraeUpstreamErrorKind } from './upstream.ts'
+
+/** Billing-side cache lookup passed to the bridge (issue #136). */
+export type TraeSessionUsageLookup = (sessionId: string, signal?: AbortSignal) => Promise<TraeSessionUsage | undefined>
 
 interface OpenAIToolCallDelta {
   index: number
@@ -318,11 +321,60 @@ function reportTruncatedToolCall(
   })
 }
 
+/**
+ * Bounded budget for the optional billing lookup (issue #136).
+ *
+ * The SSE `token_usage` event is preferred whenever it reports a nonzero cache
+ * read; this path only runs for turns where SSE says zero, and is capped at
+ * two attempts / 1.5s total. A healthy cache report never pays for it.
+ */
+const CACHE_USAGE_BACKFILL_BUDGET_MS = 1_500
+const CACHE_USAGE_BACKFILL_ATTEMPTS = 2
+const CACHE_USAGE_BACKFILL_RETRY_DELAY_MS = 300
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+/**
+ * Resolve within `budgetMs`, or return undefined without rejecting.
+ *
+ * The caller's lookup already swallows transport errors; this timer is the
+ * second line of defence so a broken billing endpoint can never hold the final
+ * usage chunk — and therefore the turn — open indefinitely.
+ */
+function withinDeadline<T>(promise: Promise<T>, budgetMs: number): Promise<T | undefined> {
+  if (budgetMs <= 0) return Promise.resolve(undefined)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), budgetMs)
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+}
+
+/** The billing record is usable only when it describes THIS exact SSE turn. */
+function usableSessionUsage(
+  candidate: TraeSessionUsage | undefined,
+  inputTokens: number,
+  outputTokens: number,
+): candidate is TraeSessionUsage {
+  if (candidate === undefined) return false
+  if (candidate.inputTokens !== inputTokens || candidate.outputTokens !== outputTokens) return false
+  if (!Number.isFinite(candidate.cacheReadTokens) || candidate.cacheReadTokens < 0 || candidate.cacheReadTokens > inputTokens) return false
+  if (candidate.cacheWriteTokens !== undefined
+    && (!Number.isFinite(candidate.cacheWriteTokens) || candidate.cacheWriteTokens < 0)) return false
+  return true
+}
+
 /** Convert Trae's named SSE events into OpenAI chat-completion SSE chunks. */
-export function bridgeTraeSoloStream(response: Response, model: string): Response {
+export function bridgeTraeSoloStream(response: Response, model: string, sessionUsage?: TraeSessionUsageLookup): Response {
   const source = response.body
   if (source === null) return new Response(null, { status: 502 })
-  return bridgeTraeSource(source, model)
+  return bridgeTraeSource(source, model, undefined, sessionUsage)
 }
 
 /** {@link bridgeTraeSoloStream} over an already-opened byte stream. */
@@ -330,6 +382,7 @@ function bridgeTraeSource(
   source: ReadableStream<Uint8Array>,
   model: string,
   log?: (message: string, detail?: unknown) => void,
+  sessionUsage?: TraeSessionUsageLookup,
 ): Response {
   const id = `chatcmpl-${randomUUID().replaceAll('-', '').slice(0, 24)}`
   const created = Math.floor(Date.now() / 1000)
@@ -352,6 +405,12 @@ function bridgeTraeSource(
   // `prompt_tokens_details` nests the cache breakdown, so the value type is
   // widened beyond `number` rather than narrowing the cache fields away.
   let usage: Record<string, unknown> | undefined
+  /**
+   * `metadata.session_id`, captured when the upstream sends it. The billing
+   * lookup below addresses the record by this id, so it must come from the
+   * same stream and must never be guessed.
+   */
+  let sessionId: string | undefined
 
   const chunk = (delta: Record<string, unknown>, finishReason: string | null = null): Uint8Array => encoder.encode(`data: ${JSON.stringify({
     id,
@@ -362,10 +421,61 @@ function bridgeTraeSource(
     ...usage === undefined ? {} : { usage },
   })}\n\n`)
 
+  /**
+   * Fill a zero SSE cache counter from Trae's billing record (issue #136).
+   *
+   * The SSE `token_usage` event sometimes reports `cache_read_input_tokens: 0`
+   * while the commercial record for the same `session_id` has the real
+   * `cache_read_token`. Only this exact condition triggers a lookup:
+   *
+   * - an SSE usage object exists and `prompt_tokens_details.cached_tokens` is 0;
+   * - the stream carried `metadata.session_id`;
+   * - the caller opted in (`cacheUsageBackfill`) and the upstream exposes
+   *   `sessionUsage()`.
+   *
+   * The billing record is applied only when its input/output counters match
+   * the SSE usage exactly, and it never overwrites a nonzero SSE cache value.
+   * Every failure — transport, timeout, malformed record, mismatch — returns
+   * silently and leaves the original usage untouched.
+   */
+  const backfillCacheUsage = async (): Promise<void> => {
+    if (usage === undefined || sessionId === undefined || sessionUsage === undefined) return
+    const rawDetails = usage['prompt_tokens_details']
+    if (typeof rawDetails !== 'object' || rawDetails === null || Array.isArray(rawDetails)) return
+    const details = rawDetails as Record<string, unknown>
+    if (details['cached_tokens'] !== 0) return
+    const inputTokens = usage['prompt_tokens']
+    const outputTokens = usage['completion_tokens']
+    if (typeof inputTokens !== 'number' || typeof outputTokens !== 'number') return
+    const id = sessionId
+    const deadline = Date.now() + CACHE_USAGE_BACKFILL_BUDGET_MS
+    for (let attempt = 0; attempt < CACHE_USAGE_BACKFILL_ATTEMPTS; attempt += 1) {
+      if (attempt > 0) {
+        const waitMs = Math.min(CACHE_USAGE_BACKFILL_RETRY_DELAY_MS, deadline - Date.now())
+        if (waitMs <= 0) return
+        await sleep(waitMs)
+      }
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return
+      const request = (async () => sessionUsage(id, AbortSignal.timeout(remaining)))()
+        .catch(() => undefined)
+      const candidate = await withinDeadline(request, remaining)
+      if (!usableSessionUsage(candidate, inputTokens, outputTokens)) continue
+      const nextDetails: Record<string, unknown> = { ...details, cached_tokens: candidate.cacheReadTokens }
+      const existingWrite = nextDetails['cache_write_tokens']
+      if ((typeof existingWrite !== 'number' || existingWrite === 0)
+        && candidate.cacheWriteTokens !== undefined && candidate.cacheWriteTokens > 0) {
+        nextDetails['cache_write_tokens'] = candidate.cacheWriteTokens
+      }
+      usage = { ...usage, prompt_tokens_details: nextDetails }
+      return
+    }
+  }
+
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const reader = source.getReader()
-      const consume = (event: ReturnType<SseDecoder['push']>[number]): void => {
+      const consume = async (event: ReturnType<SseDecoder['push']>[number]): Promise<void> => {
         const decoded = decodeTraeEvent(event)
         if (decoded.type === 'unknown') {
           const failure = traeFailureOf(decoded)
@@ -396,9 +506,10 @@ function bridgeTraeSource(
         }
         if (decoded.type === 'diagnostic') {
           // Issue #67: record what the upstream said about prompt caching.
-          // `prompt_cache_pool_record: null` is the upstream telling us it
-          // attached NO cache pool to this request — which is exactly the
-          // condition that makes a 0% cache rate correct rather than a bug.
+          // `prompt_cache_pool_record: null` alone does NOT establish "no
+          // cache": issue #136 showed a zero SSE cache counter for a request
+          // that the billing record proved was served from cache. The field
+          // remains a diagnostic, not a verdict on the numbers.
           if (decoded.promptCachePoolRecord !== undefined || decoded.pipeline !== undefined) {
             log?.('dsh-connect-trae: upstream request diagnostics', {
               model,
@@ -406,6 +517,14 @@ function bridgeTraeSource(
               pipeline: decoded.pipeline,
               providerModelName: decoded.providerModelName,
             })
+          }
+          // Issue #136: the billing lookup addresses the record by the id the
+          // upstream echoed in this exact metadata frame.
+          if (event.event === 'metadata') {
+            try {
+              const metadata = JSON.parse(event.data) as Record<string, unknown>
+              if (typeof metadata['session_id'] === 'string' && metadata['session_id'] !== '') sessionId = metadata['session_id']
+            } catch { /* malformed metadata is already a diagnostic-only frame */ }
           }
           return
         }
@@ -451,6 +570,7 @@ function bridgeTraeSource(
             }
             const decided = decideFinishReason(decoded.finishReason, toolCallDrafts)
             reportTruncatedToolCall(decided, decoded.finishReason, toolCallDrafts, model, log)
+            await backfillCacheUsage()
             controller.enqueue(chunk({}, decided.reason))
           }
         }
@@ -459,9 +579,9 @@ function bridgeTraeSource(
         while (true) {
           const next = await reader.read()
           if (next.done) break
-          for (const event of sse.push(decoder.decode(next.value, { stream: true }))) consume(event)
+          for (const event of sse.push(decoder.decode(next.value, { stream: true }))) await consume(event)
         }
-        for (const event of sse.finish()) consume(event)
+        for (const event of sse.finish()) await consume(event)
         if (upstreamError !== undefined && !upstreamEnded) {
           controller.error(upstreamError)
           return
@@ -477,6 +597,7 @@ function bridgeTraeSource(
           emittedFinishReason = true
           const decided = decideFinishReason(undefined, toolCallDrafts)
           reportTruncatedToolCall(decided, undefined, toolCallDrafts, model, log)
+          await backfillCacheUsage()
           controller.enqueue(chunk({}, decided.reason))
         }
         controller.enqueue(encoder.encode('data: [DONE]\n\n'))
@@ -889,10 +1010,18 @@ export async function bridgeTraeSoloStreamOrFail(
   response: Response,
   model: string,
   log?: (message: string, detail?: unknown) => void,
+  sessionUsage?: TraeSessionUsageLookup,
 ): Promise<TraeChatResult> {
   const opened = await openTraeSource(response)
   if (!opened.ok) return opened
-  return { ok: true, response: bridgeTraeSource(opened.source, model, log), residueOnly: opened.residueOnly }
+  // Issue #118: the bridge discards this answer and retries it silently. Do not
+  // spend the billing lookup (up to two attempts / 1.5s) on a response that can
+  // never be delivered, then pay for the retry again.
+  return {
+    ok: true,
+    response: bridgeTraeSource(opened.source, model, log, opened.residueOnly === true ? undefined : sessionUsage),
+    residueOnly: opened.residueOnly,
+  }
 }
 
 /**
@@ -1001,6 +1130,13 @@ export class TraeSoloBridge implements TraeUpstreamClient {
      * lost the numbers" looked identical to a user reading a 0% cache rate.
      */
     private readonly log?: (message: string, detail?: unknown) => void,
+    /**
+     * Whether to backfill cache counters from the billing record after a SOLO
+     * stream (issue #136). Opt-in because it can add up to two billing POSTs to turns
+     * whose SSE cache counter is zero; read per turn so a settings write takes
+     * effect without rebuilding the provider stack.
+     */
+    private readonly cacheUsageBackfill?: () => boolean,
   ) {}
 
   async chatStream(bodyJson: string, signal?: AbortSignal): Promise<TraeChatResult> {
@@ -1137,9 +1273,16 @@ export class TraeSoloBridge implements TraeUpstreamClient {
     } catch {
       return { ok: false, status: 400, kind: 'client', message: 'invalid JSON request' }
     }
+    /**
+     * The billing lookup is only wired when the user opted in AND the upstream
+     * exposes it. `get_session_usage` is a CN-consumer endpoint; the upstream
+     * method returns undefined elsewhere, so a disabled lookup makes no request.
+     */
+    const sessionUsageLookup = this.upstream.sessionUsage?.bind(this.upstream)
+    const sessionUsage = this.cacheUsageBackfill?.() === true ? sessionUsageLookup : undefined
     const first = await this.upstream.chatStream(prepared, signal)
     if (!first.ok) return first
-    const answered = await bridgeTraeSoloStreamOrFail(first.response, model, this.log)
+    const answered = await bridgeTraeSoloStreamOrFail(first.response, model, this.log, sessionUsage)
     if (!answered.ok || answered.residueOnly !== true) return answered
     /**
      * Issue #118: the model answered with nothing but its own tool-call markup,
@@ -1167,6 +1310,6 @@ export class TraeSoloBridge implements TraeUpstreamClient {
     })
     const second = await this.upstream.chatStream(prepared, signal)
     if (!second.ok) return second
-    return await bridgeTraeSoloStreamOrFail(second.response, model, this.log)
+    return await bridgeTraeSoloStreamOrFail(second.response, model, this.log, sessionUsage)
   }
 }

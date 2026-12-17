@@ -347,6 +347,17 @@ export interface Config {
    */
   sidebarPanel?: boolean
   /**
+   * Opt-IN cache-usage backfill (issue #136).
+   *
+   * Trae's SSE `token_usage` can report `cache_read_input_tokens: 0` even when
+   * the billing record for the same `session_id` shows cached input. When this
+   * switch is on, a turn whose SSE cache counter is zero queries
+   * `get_session_usage` (bounded, fails open) before the final usage
+   * chunk. OFF by default because that can cost up to two extra POSTs on zero-cache turns;
+   * only the CN consumer route has been verified for the endpoint.
+   */
+  cacheUsageBackfill?: boolean
+  /**
    * How often the plugin refreshes its own readouts, in MINUTES.
    *
    * ONE plugin-wide number rather than one per region, because the thing it
@@ -489,6 +500,18 @@ export function thinkingEffortsOf(config: Config, region: TraePanel): Record<str
  */
 export function sidebarPanelEnabled(config: Config): boolean {
   return unwrapVolatile(config.sidebarPanel) === true
+}
+
+/**
+ * Whether the opt-in cache-usage backfill is enabled (`Config.cacheUsageBackfill`).
+ *
+ * `=== true` on purpose, like the other opt-in switches: an absent or
+ * hand-edited value must read as "the user did not ask for the extra billing
+ * POST", never as consent. Read through `unwrapVolatile` because the field is
+ * volatile and delivered to `apply()` as a live `{get(): T}` reference.
+ */
+export function cacheUsageBackfillEnabled(config: Config): boolean {
+  return unwrapVolatile(config.cacheUsageBackfill) === true
 }
 
 /**
@@ -673,6 +696,16 @@ export const Config: z<Config> = z.object({
       .default(false)
       .description('在 DSH 侧边栏显示「Trae」面板：点开是这张卡片的整页版。默认关闭——这一行占的是所有插件共用的全局侧边栏座位，而「插件」页本来就能看到同样的内容。点一下即生效，不用保存。'),
   ) as unknown as z<boolean>,
+  // Issue #136: SSE can say cache_read=0 while the billing record says 4096
+  // (synthetic example; the shape is what matters).
+  // The endpoint costs up to two extra POSTs on zero-cache turns, so it is opt-in and
+  // must be visible to the settings form (a field absent from this schema is
+  // dropped on every save).
+  cacheUsageBackfill: asVolatile(
+    z.boolean()
+      .default(false)
+      .description('缓存用量回填：SSE 的缓存计数为 0 时，最多尝试 2 次、总预算 1.5 秒查询计费接口补全缓存命中统计。仅支持国内个人账号；默认关闭。'),
+  ),
   // How often the plugin refreshes on its own, in MINUTES (see
   // `Config.refreshIntervalMinutes`). Volatile for the same reason as the two
   // switches above: the card's picker writes it, and a value that paces a
@@ -1266,7 +1299,7 @@ export function apply(ctx: Context, config: Config): void {
         route,
         log: (message, detail) => ctx.logger.warn(message, detail),
       })
-      const bridge = new TraeSoloBridge(client, catalog, wireResolver, (message, detail) => ctx.logger.warn(message, detail))
+      const bridge = new TraeSoloBridge(client, catalog, wireResolver, (message, detail) => ctx.logger.warn(message, detail), () => cacheUsageBackfillEnabled(current()))
       // The shim always sees a stable client; the Raw gateway may replace the
       // delegate asynchronously, but it stays disabled until a probe succeeds.
       const delegating = new TraeDelegatingUpstreamClient(bridge)
@@ -1300,7 +1333,7 @@ export function apply(ctx: Context, config: Config): void {
           })
           const gateway = createTraeRawGateway({
             raw: rawClient,
-            solo: new TraeSoloBridge(primary.client, catalog, wireResolver, (message, detail) => ctx.logger.warn(message, detail)),
+            solo: new TraeSoloBridge(primary.client, catalog, wireResolver, (message, detail) => ctx.logger.warn(message, detail), () => cacheUsageBackfillEnabled(current())),
             endpoint: `${REGION_GATEWAYS.cn.chat}/api/ide/v2/llm_raw_chat`,
             edition: resolved.identity.edition,
             identity: { appVersion: resolved.identity.appVersion ?? '', buildVersion: resolved.identity.buildVersion ?? '' },
@@ -1886,7 +1919,7 @@ export function apply(ctx: Context, config: Config): void {
       route: stack.routeOf(providerOfPanel(panel)),
       log: (message, detail) => ctx.logger.warn(message, detail),
     })
-    return { accountId, client: new TraeSoloBridge(client, stack.catalog, stack.wireResolver, (message, detail) => ctx.logger.warn(message, detail)) }
+    return { accountId, client: new TraeSoloBridge(client, stack.catalog, stack.wireResolver, (message, detail) => ctx.logger.warn(message, detail), () => cacheUsageBackfillEnabled(current())) }
   }
 
   /**
@@ -1983,7 +2016,7 @@ export function apply(ctx: Context, config: Config): void {
       })
       // The wire resolver is the stack's live one, so a display id resolves to the
       // same config_name a real chat would use.
-      const bridge = new TraeSoloBridge(client, stack.catalog, stack.wireResolver, (message, detail) => ctx.logger.warn(message, detail))
+      const bridge = new TraeSoloBridge(client, stack.catalog, stack.wireResolver, (message, detail) => ctx.logger.warn(message, detail), () => cacheUsageBackfillEnabled(current()))
       const chat = (body: string, signal?: AbortSignal): Promise<TraeChatResult> => bridge.chatStream(body, signal)
       bridges.set(accountId, chat)
       return chat
