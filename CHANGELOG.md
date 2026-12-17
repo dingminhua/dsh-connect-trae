@@ -18,7 +18,7 @@ CN 网关会转发 `reasoning_content`，但模型在四臂对照中只回忆 `r
 
 Remote 目录可见不代表 v3 SOLO 有独立 `config_name`。插件不会把 `deepseek-v4.1-flash-1214` 静默别名到 base，以免选择器显示 1214、实际却运行 base 权重；README 记录了显式绕过与真正支持所需条件。
 
-## Unreleased
+## 4.19.23 (2026-12-17)
 
 ### Fixes
 
@@ -29,36 +29,6 @@ Remote 目录可见不代表 v3 SOLO 有独立 `config_name`。插件不会把 `
 **做法。** 新增可选 `Config.cacheUsageBackfill`（默认关闭，设置页「能力」区可切换）。开启后，只有当 SSE `usage` 存在、`prompt_tokens_details.cached_tokens === 0` 且流里带有 `metadata.session_id` 时，桥接层才在发出 final usage chunk 前调用 `TraeSoloUpstreamClient.sessionUsage()`：查询 CN 个人账号的 `POST /api/v1/commercial/get_session_usage`，严格校验 `input_token` / `output_token` 与 SSE 的 `prompt_tokens` / `completion_tokens` 完全一致，并且不覆盖任何非零缓存计数。最多 2 次尝试、总预算 1.5 秒；超时、字段不一致、非 CN 路由或接口失败都静默保留 SSE 原始值。未开启时零额外请求。
 
 **测试。** 新增 `tests/cache-backfill.spec.ts` 12 例：匹配回填、保留非零读/写、无 session id、token 不一致重试、请求失败与超时失败开放、开关默认关闭、被 #118 判定为残留丢弃的响应不触发回填、客户端解析与 CN-only 限制；`tests/card-cache-backfill-switch.spec.tsx` 2 例覆盖设置页开关与落盘。`pnpm run typecheck`、`build` 通过；全量 `vitest run` 133 文件 / 1714 例通过；`verify:privacy` 17 项通过。
-
-#### 模型只吐工具调用标记时，整轮白跑（issue #118）
-
-**症状。** 上游有时把整轮回答写成一行工具调用标记就结束：客户端收到的是
-
-```
-</｜｜DSML｜｜ invoke>
-</｜｜DSML｜｜ calls>
-```
-
-`finish_reason` 是 `stop`，没有 `tool_calls`，没有正文。agent 循环把这行当成模型的正式回答，结束这一轮，把它写进历史；下一轮模型又看到自己的残留，容易复读。现场那次：`inputTokens` 132585，`outputTokens` 42，一轮十几万 token 的上下文换回一行标记。
-
-**为什么不是「解析这个标记」。** 这是 DeepSeek V4 家族的原生工具调用格式（DSML），正常形态由开标签 `<｜DSML｜invoke name="…">` 开始。实际到达的只有**闭合**标签：开标签在链路某一层丢了，没有名字、没有参数，没有任何可解析的东西。所以桥接层修不了它——只能认出「这轮是废的」，然后重问一次。
-
-**做法。** 三处，都在 SOLO 桥里：
-
-- `openTraeSource` 的 peek 原本「第一个 `delta` 就算回答了，停止观察」。残留是**文本**，所以这条规则恰好早了一个事件。现在 peek 累积文本，改问另一个问题：这段东西还有没有可能只是标记？真实回答第一个字符就分叉，立刻放行，健康流不多等一毫秒；只有仍像标记的答案才继续读，上限 `DSML_RESIDUE_MAX_CHARS`（512）字符。
-- `looksLikeDsmlResidue()` 判断「全是标记、没有别的内容」。全角 `｜`（U+FF5C）、单写 `｜`、ASCII `|` 三种拼写都认——取决于哪一层转码过；末尾允许一个没写完的标签，因为答案可能停在标签中间。夹了任何正文就返回 false：那一轮有产出，重试只会重复干活。
-- `TraeSoloBridge.chatStream` 拿到 `residueOnly === true` 时**静默重试一次**。三个条件：请求声明了 tools（没有声明 tools 的轮次模型不可能在伸手要工具，那是纯抖动，重试只烧 token）、调用方没 abort、重试用 `prepared` 而不是 `bodyJson`（第二次过 model-id 映射可能又改写 wire 名，重试必须问一模一样的问题）。第一次的字节直接丢弃——它就是缺陷本身。第二次还是残留就原样交出：连续两次不是瞬时抖动，在这里发明一个 failure kind 只会让账号池做一次修不好的 failover。重试本身打一条日志，含 `DSML`、model 与 tools 数量，事后能看出白跑了几轮。
-
-**识别的是残留，不是工具调用。** 带属性的标签（`<｜｜DSML｜｜ invoke name="read" args="{}">`）携带完整的工具名与参数，那是**真的工具调用**，不是 #118 的空壳；把它当残留丢弃再重发，会让工具调用重复执行或直接丢失。所以只要标签里出现任何 `属性=` 就判定为 false。`peek` 同理：属性一出现就立刻放行，不再等流结束。
-
-**判定必须吃掉完整标签。** 第一版把累积文本整体喂给一个不含 `>` 的前缀正则，于是第一个完整标签一出现就判定「不是残留」，peek 放行时 `done` 还没到，判定永远出不来。测试没抓到是因为所有 fixture 都把 5 个 delta 拼成一个 chunk，整段残留在同一块里到达。真实流是一 delta 一块——探针实测那种形状下 `residueOnly` 恒为 false。现在逐个吃掉完整标签，吃干净才算「仍可能是残留」，等 `done` 再定论。
-
-**思考阶段不扣首字节。** 带 `reasoning_content`、`response` 为空的 delta 直接放行：残留是文本，思考里藏不住它，而扣住响应头会让思考模型的整个思考期都看不到字（实测 >1 秒）。
-
-**代价。** 健康流：零。每轮多出的判断是一次正则前缀匹配。残留流：一次额外请求，换回一轮真实回答。
-
-**验证。** 新增 `tests/issue118-dsml-residue.spec.ts` 36 例（识别 15 例 / peek 13 例 / 重试 8 例），先红后绿。全量 `pnpm run check`：`typecheck` 与 `build` 通过，`vitest run` 130 文件 / 1697 例中 1696 通过。
-唯一失败 `tests/settings-integration.spec.ts > announces a changed catalog once` 在未改动的 `be34d37` 上连续两次同样失败，与本次改动无关。
 
 ## 4.19.21 (2026-12-14)
 
