@@ -1098,6 +1098,8 @@ export async function traeWebPool(
         ...credits.workAvailable === undefined ? {} : { workAvailable: credits.workAvailable },
         expiringSoon: credits.expiringSoon,
         ...credits.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: credits.nearestExpiryMs },
+        // Same reading as the figures above; see `TraeWebPoolAccount.creditPacks`.
+        ...credits.packs === undefined ? {} : { creditPacks: credits.packs },
       },
       ...measured === undefined ? {} : {
         probe: {
