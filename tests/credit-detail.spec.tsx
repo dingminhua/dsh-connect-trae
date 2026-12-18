@@ -23,7 +23,7 @@ afterEach(cleanup)
 
 function mountButton(packs?: readonly TraeWebCreditAccount[]) {
   const view = render(
-    <CreditDetailButton t={t} accountName="账号A" credit={30} packs={packs} />,
+    <CreditDetailButton t={t} accountName="demo-account" credit={30} packs={packs} />,
   )
   const trigger = view.container.querySelector<HTMLButtonElement>('.dsm-trae-pool-credit-btn')
   expect(trigger, '积分数字必须是按钮').not.toBeNull()
