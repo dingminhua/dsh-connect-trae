@@ -179,6 +179,24 @@ describe('traeWebPool', () => {
     expect((await docOf(deps({ preferences: () => ({ enabled: true, memberAccountIds: [A], probeInputTokens: -3 }) }))).probeInputTokens).toBe(0)
   })
 
+  it('carries the per-pack breakdown into the account row', async () => {
+    const packs = [{ displayDesc: '通用包', remain: 5, size: 10, endpoint: 0 }]
+    const pool = await docOf(deps({
+      members: async () => [
+        {
+          account: { id: A, accountName: 'A' },
+          credits: { total: 5, generalAvailable: 5, workAvailable: 0, expiringSoon: 0, packs },
+        },
+        {
+          account: { id: B, accountName: 'B' },
+          credits: { total: 50, generalAvailable: 50, workAvailable: 0, expiringSoon: 0 },
+        },
+      ],
+      preferences: () => ({ enabled: true, memberAccountIds: [A, B] }),
+    }))
+    expect(pool.accounts.find(row => row.accountId === A)?.creditPacks).toEqual(packs)
+  })
+
   it('ranks members best-first and marks the one currently billed', async () => {
     const pool = await docOf(deps())
     // Nothing is expiring, so the larger balance leads — conserving the small one.

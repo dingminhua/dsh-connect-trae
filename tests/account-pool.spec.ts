@@ -789,4 +789,16 @@ describe('poolCreditsOf (issue #102)', () => {
     ], NOW)
     expect(ranked.map(row => row.account.id)).toEqual(['at-risk', 'rich'])
   })
+
+  it('keeps the per-pack breakdown for the account-row detail dialog', () => {
+    // The row shows generalAvailable; its dialog groups the packs by endpoint.
+    // The breakdown must ride the SAME projection as the totals so the two
+    // cannot describe different readings.
+    const packs = [
+      { displayDesc: '通用包', remain: 10, size: 20, expiresAtMs: NOW + 3_600_000, endpoint: 0 },
+      { displayDesc: '工作包', remain: 5, size: 5, endpoint: 1 },
+    ]
+    const projected = poolCreditsOf({ total: 30, generalAvailable: 20, workAvailable: 10, accounts: packs })
+    expect(projected.packs).toEqual(packs)
+  })
 })

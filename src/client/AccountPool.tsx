@@ -34,6 +34,7 @@ import type {
 import { poolFailureOf, poolFailureText, type PoolFailureInput } from './pool-failure.ts'
 import { writeSettingsField } from './TraeUsageCard.tsx'
 import { POOL_TEST_TIMEOUT_MS, applyTestLine, outcomeLabel, testLinesOf } from './pool-test.ts'
+import { CreditDetailButton } from './CreditDetailButton.tsx'
 import { resolveRequestUrl } from './request-url.ts'
 import type { TraeSettingsKey } from './locales.ts'
 
@@ -1269,10 +1270,16 @@ function MemberRow({ account, models, rows, checked, onToggle, onTest, t, disabl
 
       {/* Credit: the General bucket. Work is only a hint (never shown as the number). */}
       {/* The column header already says 「通用积分」, so repeating 「通用」 under
-          every number was the same word twice in one cell. The tooltip keeps the
-          explanation one hover away. */}
-      <div className="dsm-trae-pool-credit" title={t('row.poolWorkHint')}>
-        <span className="dsm-trae-pool-credit-num">{credit === undefined ? t('row.poolCreditNone') : formatNumber(credit)}</span>
+          every number was the same word twice in one cell. Clicking the number
+          opens the package breakdown — grouped by bucket so the figure in this
+          cell can be traced to the General packs that actually make it up. */}
+      <div className="dsm-trae-pool-credit">
+        <CreditDetailButton
+          t={t}
+          accountName={account.accountName !== '' ? account.accountName : account.accountId}
+          credit={credit}
+          packs={account.creditPacks}
+        />
         {credit === undefined || account.nearestExpiryMs === undefined
           ? null
           : <span className="dsm-trae-pool-credit-meta">{t('row.poolCreditExpiry', { when: shortDate(account.nearestExpiryMs) })}</span>}
