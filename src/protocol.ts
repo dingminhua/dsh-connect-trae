@@ -58,8 +58,18 @@ export type TraeHeaderProfile = 'agent-task' | 'model-detail' | 'raw-chat' | 'na
  *
  * Only the *format* of this field is normalised. Machine, device and app
  * version stay exactly as persisted — nothing here impersonates a device.
+ *
+ * The upstream also picks the model roster by this value, so it has to track
+ * what the current IDE sends. Measured 2026-12-20 on the CN gateway
+ * (`get_detail_param`, `function: solo_agent_remote`), same credential and
+ * body, only the version code changed: `20260716` → 50 configs,
+ * `20260820` → 77, `20261001` → 79, `20261123` → 79, `20261124` → 81.
+ * `deepseek-v4.1-flash-1214` and `doubao-seed-2.2-turbo` appear only from
+ * `20261124`; Trae CN 3.4.38 sends that value on both headers. The real value
+ * cannot be read from disk: `product.json` has `20250325` and `iCubeLastVersion`
+ * is the dotted build (`2.3.119685`); the IDE gets it from server config.
  */
-export const TRAE_VERSION_CODE_FALLBACK = '20260716'
+export const TRAE_VERSION_CODE_FALLBACK = '20261124'
 
 /** Keep a purely numeric build version; fall back when it cannot bind. */
 export function normalizeTraeVersionCode(buildVersion: string | undefined): string {
