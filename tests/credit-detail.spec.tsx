@@ -87,4 +87,40 @@ describe('CreditDetailButton', () => {
     expect(dialog.querySelector('.dsm-trae-credit-detail-empty')?.textContent).toBe('row.creditDetailEmpty')
     expect(dialog.querySelectorAll('.dsm-trae-credit-detail-row').length).toBe(0)
   })
+
+  it('includes the visible balance in the trigger name and uses the singular package count', () => {
+    const view = render(
+      <CreditDetailButton
+        t={t}
+        accountName="demo-account"
+        credit={30}
+        packs={[{ displayDesc: '包', remain: 1, size: 1, expiresAtMs: NOW + DAY, endpoint: 0 }]}
+      />,
+    )
+    const trigger = view.container.querySelector<HTMLButtonElement>('.dsm-trae-pool-credit-btn')!
+    expect(trigger.getAttribute('aria-label')).toContain('row.creditDetailTriggerAria')
+    expect(trigger.getAttribute('aria-label')).toContain('"credit":"30"')
+    fireEvent.click(trigger)
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.textContent).toContain('row.creditDetailPackCountOne')
+    expect(dialog.textContent).toContain('"count":1')
+  })
+
+  it('moves focus into the dialog, traps Tab, and returns focus to the trigger on Escape', () => {
+    const { view } = mountButton([
+      { displayDesc: '包', remain: 1, size: 1, expiresAtMs: NOW + DAY, endpoint: 0 },
+    ])
+    const trigger = view.container.querySelector<HTMLButtonElement>('.dsm-trae-pool-credit-btn')!
+    const dialog = screen.getByRole('dialog')
+    const close = document.body.querySelector<HTMLButtonElement>('.dsm-trae-credit-detail-close')!
+    expect(document.activeElement, 'opening moves focus into the dialog').toBe(close)
+    expect(fireEvent.keyDown(window, { key: 'Tab' }), 'Tab at the last focusable is trapped').toBe(false)
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).toBe(close)
+    expect(fireEvent.keyDown(window, { key: 'Tab', shiftKey: true }), 'Shift+Tab at the first focusable is trapped').toBe(false)
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement, 'closing returns focus to the trigger').toBe(trigger)
+  })
 })
