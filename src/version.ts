@@ -9,4 +9,4 @@
  *
  * `tests/version.spec.ts` pins this value to package.json.
  */
-export const PLUGIN_VERSION = '4.19.23'
+export const PLUGIN_VERSION = '4.19.24'
