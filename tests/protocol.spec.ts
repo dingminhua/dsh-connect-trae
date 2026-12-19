@@ -76,6 +76,16 @@ describe('Trae CN protocol draft', () => {
     expect(headers['x-ide-version']).toBe('3.3.79')
   })
 
+  it('uses the version code the current IDE sends when the build version is dotted', () => {
+    // 2026-12-20: Trae CN 3.4.38 sends 20261124. Older codes get a smaller
+    // roster: 20261123 lacks deepseek-v4.1-flash-1214 and doubao-seed-2.2-turbo,
+    // 20261124 includes them.
+    expect(TRAE_VERSION_CODE_FALLBACK).toBe('20261124')
+    expect(normalizeTraeVersionCode('2.3.119685')).toBe('20261124')
+    expect(normalizeTraeVersionCode(undefined)).toBe('20261124')
+    expect(normalizeTraeVersionCode('')).toBe('20261124')
+  })
+
   it('keeps an already numeric build version as-is', () => {
     const numeric: TraeIdentity = { ...identity, buildVersion: '20260716' }
     expect(buildTraeCnHeaders(credential, numeric)['x-app-version-code']).toBe('20260716')

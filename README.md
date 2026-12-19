@@ -218,7 +218,7 @@ Trae does not serve this model under the SOLO function the request used
 
 如果你现在就要用这 3 个模型，请直接在 **Trae IDE 本体**中使用。
 
-> **带日期后缀的 Remote 快照模型**（例如 `deepseek-v4.1-flash-1214`）可能出现在 Remote 目录里，但没有独立的 v3 SOLO `config_name`。插件不会把它静默别名到 base 模型，因为选择器会显示 1214、实际却可能运行 base 权重。若你明确接受使用 base，可在该行手动设置相同的 `wireConfigName` / `wireFunction`；要独立使用快照权重，需要 Trae 开放对应 v3 config，或插件接入 v5 SOLO agent 通道。
+> **带日期后缀的 Remote 快照模型**（例如 `deepseek-v4.1-flash-1214`）有独立的 v3 SOLO `config_name`，就在 `solo_agent_remote` / `solo_agent` 的名册里。之前插件拿不到它的 config，是因为请求头里的 `x-ide-version-code` / `x-app-version-code` 还是旧值 `20260716`，上游按这个值只返回旧名册；改用 Trae CN 3.4.38 实际发送的 `20261124` 后，上游会返回 1214 自己的 config，可以直接选择。插件仍然不会把快照模型静默别名到 base。
 
 ## 最大输出与上下文预算
 
