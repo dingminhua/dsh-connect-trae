@@ -28,7 +28,7 @@
 
 import type { TraeModelInfo } from './catalog.ts'
 import type { TraePanel } from './region.ts'
-import type { TraePoolPreferences, TraeWebCreditExpiry } from './status-paths.ts'
+import type { TraePoolPreferences, TraeWebCreditAccount, TraeWebCreditExpiry } from './status-paths.ts'
 
 /**
  * Which of the pool's writers produced a measurement.
@@ -123,6 +123,16 @@ export interface TraePoolCredits {
   expiringSoon: number
   /** When the nearest at-risk pack expires, if any does. */
   nearestExpiryMs?: number
+  /**
+   * The per-pack breakdown from the same balance read that produced `total`.
+   *
+   * The account row shows `generalAvailable`, so its detail dialog needs the
+   * packs that make up that figure (and the work packs the row's tooltip warns
+   * about). Carried through the pool projection instead of refetched on click:
+   * a second read could answer with a later balance and disagree with the
+   * number the user just clicked.
+   */
+  packs?: readonly TraeWebCreditAccount[]
 }
 
 /**
@@ -142,6 +152,7 @@ export function poolCreditsOf(credits: {
   total: number
   generalAvailable: number
   workAvailable: number
+  accounts?: readonly TraeWebCreditAccount[]
   expiry?: TraeWebCreditExpiry
 }): TraePoolCredits {
   const within7d = credits.expiry?.within7d
@@ -151,6 +162,10 @@ export function poolCreditsOf(credits: {
     workAvailable: credits.workAvailable,
     expiringSoon: within7d?.total ?? 0,
     ...within7d?.earliestExpiresAtMs === undefined ? {} : { nearestExpiryMs: within7d.earliestExpiresAtMs },
+    // Omitted when there is no breakdown rather than inventing an empty one:
+    // an older caller that only supplies totals must make the dialog say
+    // "no details", not "this account has zero packs".
+    ...credits.accounts === undefined || credits.accounts.length === 0 ? {} : { packs: credits.accounts },
   }
 }
 

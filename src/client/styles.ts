@@ -694,6 +694,34 @@ export const TRAE_CARD_CSS = `
    text; boxing each one is what made the block look like a stack of cards. */
 .dsm-trae-pool-actions-end{margin-inline-start:auto}
 .dsm-trae-pool-credit-meta{display:block;margin-top:2px;font-size:11px;line-height:16px;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#9aa0a8)}
+.dsm-trae-pool-credit-btn{appearance:none;border:0;padding:0;margin:0;background:none;font-family:inherit;font-size:13px;line-height:18px;font-weight:inherit;color:inherit;cursor:pointer}
+.dsm-trae-pool-credit-btn:hover{color:var(--dsw-alias-brand-primary,#5686fe)}
+.dsm-trae-pool-credit-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dsm-trae-credit-detail-backdrop{position:fixed;inset:0;z-index:1100;display:flex;align-items:center;justify-content:center;padding:12px;background:var(--dsw-alias-bg-mask-1,rgba(0,0,0,.32));backdrop-filter:var(--dsw-mask-blur)}
+.dsm-trae-credit-detail-dialog{display:flex;flex-direction:column;width:min(400px,100%);max-height:calc(100vh - 24px);overflow:hidden;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2,#3a3d45);border-radius:12px;background:var(--dsw-alias-bg-layer-3,#202126);color:var(--dsw-alias-label-primary,#e8e9ed);box-shadow:0 12px 40px rgba(0,0,0,.35)}
+.dsm-trae-credit-detail-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none}
+.dsm-trae-credit-detail-title{margin:0;font-size:13px;line-height:18px;font-weight:600}
+.dsm-trae-credit-detail-close{appearance:none;border:0;background:none;padding:0 4px;border-radius:6px;color:var(--dsw-alias-label-secondary,#b8bcc4);font-size:16px;line-height:18px;cursor:pointer}
+.dsm-trae-credit-detail-close:hover{background:var(--dsw-alias-bg-layer-2,#2a2c33);color:var(--dsw-alias-label-primary,#e8e9ed)}
+.dsm-trae-credit-detail-close:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dsm-trae-credit-detail-sub{margin:2px 0 0;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary,#b8bcc4);word-break:break-all;flex:none}
+.dsm-trae-credit-detail-total{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:8px 0;padding:6px 10px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18));border-radius:8px;background:var(--dsw-alias-bg-layer-2,#24262c);flex:none}
+.dsm-trae-credit-detail-total span{font-size:11px;color:var(--dsw-alias-label-secondary,#b8bcc4)}
+.dsm-trae-credit-detail-total b{font-size:16px;font-variant-numeric:tabular-nums}
+.dsm-trae-credit-detail-count{margin:0 0 2px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#9aa0a8);flex:none}
+.dsm-trae-credit-detail-groups{display:flex;flex-direction:column;gap:6px;min-height:0;max-height:260px;overflow-y:auto;overscroll-behavior:contain;padding-right:2px}
+.dsm-trae-credit-detail-groups::-webkit-scrollbar{width:6px}
+.dsm-trae-credit-detail-groups::-webkit-scrollbar-thumb{border-radius:3px;background:var(--dsw-alias-border-l2,#3a3d45)}
+.dsm-trae-credit-detail-group{margin-top:0}
+.dsm-trae-credit-detail-group-title{margin:0 0 2px;font-size:11px;line-height:16px;font-weight:600;color:var(--dsw-alias-label-secondary,#b8bcc4)}
+.dsm-trae-credit-detail-list{display:flex;flex-direction:column}
+.dsm-trae-credit-detail-row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:4px 2px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18))}
+.dsm-trae-credit-detail-row:last-child{border-bottom:0}
+.dsm-trae-credit-detail-copy{display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 6px;min-width:0;flex:1}
+.dsm-trae-credit-detail-name{font-size:12px;line-height:17px;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dsm-trae-credit-detail-meta{font-size:11px;line-height:15px;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#9aa0a8)}
+.dsm-trae-credit-detail-amount{font-size:12px;line-height:17px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--dsw-alias-label-primary,#e6e6e6)}
+.dsm-trae-credit-detail-empty{margin:8px 0 0;font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary,#9aa0a8)}
 .dsm-trae-pool-account-note{grid-column:2;grid-row:3;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#9aa0a8)}
 .dsm-trae-pool-tools-dashed{border:1px dashed var(--dsw-alias-border-l2,#3a3d45);border-radius:var(--dsm-trae-pool-radius);padding:var(--dsm-trae-pool-pad-y) var(--dsm-trae-pool-pad-x)}
 .dsm-trae-pool-tool-label{margin-inline-end:auto;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}

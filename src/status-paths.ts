@@ -195,6 +195,15 @@ export interface TraeWebPoolAccount {
   /** When the nearest pack lapses, epoch ms. */
   nearestExpiryMs?: number
   /**
+   * The packages that make up `generalAvailable`, from the same balance read.
+   *
+   * Absent when no balance was read (or the upstream carried no packages) —
+   * never an empty list invented here. The card's credit detail dialog groups
+   * this list (General / Work / other) so the row's figure can be traced back
+   * to the packs it came from.
+   */
+  creditPacks?: readonly TraeWebCreditAccount[]
+  /**
    * This account's stored access token has lapsed, so its balance cannot be read
    * until it is refreshed or the user signs in again.
    *
