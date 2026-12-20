@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.19.25 (2026-12-20)
+
+### Fixes
+
+#### CN 消费池使用当前 Trae CN 版本码，恢复 1214 等模型（PR #141 / issue #135）
+
+Trae CN 3.4.38 的 `get_detail_param` 按 `x-app-version-code` / `x-ide-version-code` 返回不同名册：旧值 `20260716` 只有 50 个 config，`20261124` 有 81 个，并新增 `deepseek-v4.1-flash-1214` 与 `doubao-seed-2.2-turbo`。
+
+现在 `cn` / `solo` 凭据的消费池使用 `20261124`；`sg` / `solo-sg` 与企业版租户池继续使用 `20260716`，避免未实测区域继承 CN 行为。纯数字构建号仍原样发送。
+
 ## 4.19.24 (2026-12-20)
 
 ### Features
