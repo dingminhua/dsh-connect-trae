@@ -76,6 +76,54 @@ describe('Trae CN protocol draft', () => {
     expect(headers['x-ide-version']).toBe('3.3.79')
   })
 
+  it('uses the version code the current IDE sends when the build version is dotted', () => {
+    // 2026-12-20: Trae CN 3.4.38 sends 20261124. Older codes get a smaller
+    // roster: 20261123 lacks deepseek-v4.1-flash-1214 and doubao-seed-2.2-turbo,
+    // 20261124 includes them. Only the CN consumer pool is switched; see the
+    // next two tests for the international editions and the enterprise route.
+    expect(TRAE_VERSION_CODE_FALLBACK).toBe('20261124')
+    expect(normalizeTraeVersionCode('2.3.119685', 'cn')).toBe('20261124')
+    expect(normalizeTraeVersionCode('2.3.119685', 'solo')).toBe('20261124')
+    expect(normalizeTraeVersionCode(undefined)).toBe('20261124')
+    expect(normalizeTraeVersionCode('')).toBe('20261124')
+  })
+
+  it('keeps the old version code for the unmeasured SG editions', () => {
+    // The roster is per gateway and nobody has compared SG codes yet, so the
+    // international installs must not inherit the CN value (PR #141 review).
+    for (const edition of ['sg', 'solo-sg'] as const) {
+      const sgCredential: TraeCredential = { ...credential, edition }
+      const sgIdentity: TraeIdentity = { ...identity, edition, buildVersion: '2.3.119685' }
+      const headers = buildTraeCnHeaders(sgCredential, sgIdentity, { requestId: 'sg' })
+      expect(headers['x-app-version-code']).toBe('20260716')
+      expect(headers['x-ide-version-code']).toBe('20260716')
+      expect(normalizeTraeVersionCode('2.3.119685', edition)).toBe('20260716')
+      expect(normalizeTraeVersionCode(undefined, edition)).toBe('20260716')
+      expect(normalizeTraeVersionCode('', edition)).toBe('20260716')
+    }
+    // A plain integer is still passed through verbatim on every edition.
+    expect(buildTraeCnHeaders({ ...credential, edition: 'sg' }, { ...identity, edition: 'sg', buildVersion: '20260901' })['x-app-version-code']).toBe('20260901')
+  })
+
+  it('keeps the old version code on the enterprise route even for a CN credential', () => {
+    // An enterprise (tenant) credential carries edition 'cn' / 'solo' — the
+    // edition alone cannot tell the two pools apart, so the route decides.
+    for (const edition of ['cn', 'solo'] as const) {
+      const tenantCredential: TraeCredential = { ...credential, edition, tenantId: 'tenant-1' }
+      const tenantIdentity: TraeIdentity = { ...identity, edition, buildVersion: '2.3.119685' }
+      const headers = buildTraeCnHeaders(tenantCredential, tenantIdentity, { requestId: 'tenant', route: 'enterprise' })
+      expect(headers['x-app-version-code']).toBe('20260716')
+      expect(headers['x-ide-version-code']).toBe('20260716')
+      expect(normalizeTraeVersionCode('2.3.119685', edition, 'enterprise')).toBe('20260716')
+      expect(normalizeTraeVersionCode(undefined, edition, 'enterprise')).toBe('20260716')
+      expect(normalizeTraeVersionCode('', edition, 'enterprise')).toBe('20260716')
+      // The same credential on the consumer route still gets the new value.
+      expect(buildTraeCnHeaders(tenantCredential, tenantIdentity, { requestId: 'cn' })['x-app-version-code']).toBe('20261124')
+    }
+    // A plain integer is still passed through verbatim on the enterprise route.
+    expect(buildTraeCnHeaders({ ...credential, tenantId: 'tenant-1' }, { ...identity, buildVersion: '20260901' }, { route: 'enterprise' })['x-app-version-code']).toBe('20260901')
+  })
+
   it('keeps an already numeric build version as-is', () => {
     const numeric: TraeIdentity = { ...identity, buildVersion: '20260716' }
     expect(buildTraeCnHeaders(credential, numeric)['x-app-version-code']).toBe('20260716')

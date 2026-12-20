@@ -301,7 +301,7 @@ export class TraeOfficialRosterClient {
       const base = this.options.baseUrl ?? (this.options.route === 'enterprise' ? TRAE_ENTERPRISE_HOST : REGION_GATEWAYS[region].chat)
       const response = await this.fetchImpl(traeEndpoint(base, TRAE_MODEL_DETAIL_PATH), {
         method: 'POST',
-        headers: buildTraeCnHeaders(credential, identity, { profile: 'model-detail' }),
+        headers: buildTraeCnHeaders(credential, identity, { profile: 'model-detail', route: this.options.route }),
         body: JSON.stringify({ ...buildTraeModelDetailRequest(''), show_custom_model: true }),
         signal: signal ?? AbortSignal.timeout(ROSTER_TIMEOUT_MS),
       })
