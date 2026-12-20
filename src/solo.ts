@@ -343,7 +343,7 @@ export class TraeSoloUpstreamClient {
     // rosters (`DeepSeek-V4.1-Flash` is enterprise-only), so a consumer-pinned
     // client that read the consumer roster would never discover it.
     const base = this.options.baseUrl ?? this.chatBaseOf(credential)
-    const headers = { ...buildTraeCnHeaders(credential, identity), Accept: 'application/json' }
+    const headers = { ...buildTraeCnHeaders(credential, identity, { route: this.options.route }), Accept: 'application/json' }
     const byId = new Map<string, TraeSoloModel>()
     const failures: string[] = []
     for (const directoryFunction of TRAE_DIRECTORY_FUNCTIONS[region]) {
@@ -479,7 +479,7 @@ export class TraeSoloUpstreamClient {
     try { prepared = prepareSoloBody(bodyJson, undefined, functionName) }
     catch { return { ok: false, status: 400, kind: 'client', message: 'invalid JSON request' } }
     const [credential, identity] = await Promise.all([this.options.credential(), this.options.identity()])
-    const headers = buildTraeCnHeaders(credential, identity)
+    const headers = buildTraeCnHeaders(credential, identity, { route: this.options.route })
     let base: string
     try {
       // Same guard as discovery, and it also covers an injected `baseUrl`: an
@@ -581,7 +581,7 @@ export class TraeSoloUpstreamClient {
     try {
       const response = await this.fetchImpl(traeEndpoint(base, TRAE_SESSION_USAGE_PATH), {
         method: 'POST',
-        headers: { ...buildTraeCnHeaders(credential, identity), Accept: 'application/json' },
+        headers: { ...buildTraeCnHeaders(credential, identity, { route: this.options.route }), Accept: 'application/json' },
         body: JSON.stringify({ session_id: sessionId }),
         signal: signal ?? AbortSignal.timeout(1_000),
       })

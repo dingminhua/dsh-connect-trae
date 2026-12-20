@@ -70,25 +70,41 @@ export type TraeHeaderProfile = 'agent-task' | 'model-detail' | 'raw-chat' | 'na
  * cannot be read from disk: `product.json` has `20250325` and `iCubeLastVersion`
  * is the dotted build (`2.3.119685`); the IDE gets it from server config.
  *
- * The roster is per gateway, so the value is per edition: only CN and SOLO CN
- * have been measured. SG keeps the old code until someone repeats the
- * comparison against the international gateway.
+ * The roster is per gateway, so the value is per route: only the CN consumer
+ * pool has been measured. SG (international) and the enterprise tenant pool
+ * keep the old code until someone repeats the comparison against their
+ * gateways — an enterprise credential carries `edition: 'cn'`, so the edition
+ * alone cannot tell the two pools apart.
  */
 export const TRAE_VERSION_CODE_FALLBACK = '20261124'
 
-/** Kept for sg / solo-sg: no international comparison yet, so nothing was changed there. */
-const TRAE_VERSION_CODE_INTL = '20260716'
+/** Kept for sg / solo-sg and the enterprise route: not measured yet, nothing changed there. */
+const TRAE_VERSION_CODE_UNMEASURED = '20260716'
+
+/**
+ * Which pool a request is bound for. `enterprise` is the tenant gateway
+ * (`console.enterprise.trae.cn`); `solo` is the measured CN consumer pool.
+ */
+export type TraeVersionRoute = 'solo' | 'enterprise'
 
 const VERSION_CODE_BY_EDITION: Readonly<Record<TraeEdition, string>> = {
   cn: TRAE_VERSION_CODE_FALLBACK,
   solo: TRAE_VERSION_CODE_FALLBACK,
-  sg: TRAE_VERSION_CODE_INTL,
-  'solo-sg': TRAE_VERSION_CODE_INTL,
+  sg: TRAE_VERSION_CODE_UNMEASURED,
+  'solo-sg': TRAE_VERSION_CODE_UNMEASURED,
 }
 
-/** Keep a purely numeric build version; fall back per edition when it cannot bind. */
-export function normalizeTraeVersionCode(buildVersion: string | undefined, edition: TraeEdition = 'cn'): string {
-  const fallback = VERSION_CODE_BY_EDITION[edition]
+/**
+ * Keep a purely numeric build version; fall back per edition and route when it
+ * cannot bind. The enterprise route always uses the old code regardless of
+ * the credential's edition.
+ */
+export function normalizeTraeVersionCode(
+  buildVersion: string | undefined,
+  edition: TraeEdition = 'cn',
+  route: TraeVersionRoute = 'solo',
+): string {
+  const fallback = route === 'enterprise' ? TRAE_VERSION_CODE_UNMEASURED : VERSION_CODE_BY_EDITION[edition]
   if (buildVersion === undefined || buildVersion.trim() === '') return fallback
   const trimmed = buildVersion.trim()
   return /^\d+$/.test(trimmed) ? trimmed : fallback
@@ -99,13 +115,13 @@ export function normalizeTraeVersionCode(buildVersion: string | undefined, editi
  * gateways (verified read-only on the international gateway 2026-09-15,
  * docs/INTL_SG_EVIDENCE.md §2.3: identical `x-app-id`, identity headers, and
  * `Cloud-IDE-JWT` auth), so there is no per-edition branch any more — except
- * the version-code fallback, which now follows `credential.edition` (see
- * `VERSION_CODE_BY_EDITION`).
+ * the version-code fallback, which follows `credential.edition` and the
+ * request's `route` (see `normalizeTraeVersionCode`).
  */
 export function buildTraeHeaders(
   credential: TraeCredential,
   identity: TraeIdentity,
-  options: { appId?: string; requestId?: string; profile?: TraeHeaderProfile } = {},
+  options: { appId?: string; requestId?: string; profile?: TraeHeaderProfile; route?: TraeVersionRoute | undefined } = {},
 ): Record<string, string> {
   const requestId = options.requestId ?? randomUUID()
   const traceId = requestId.replaceAll('-', '').slice(0, 32)
@@ -118,8 +134,8 @@ export function buildTraeHeaders(
     'x-app-id': options.appId ?? '6eefa01c-1036-4c7e-9ca5-d891f63bfcd8',
     ...identityHeaders(identity),
     // The upstream binds these as numbers; a dotted build string is rejected.
-    'x-app-version-code': normalizeTraeVersionCode(identity.buildVersion, credential.edition),
-    'x-ide-version-code': normalizeTraeVersionCode(identity.buildVersion, credential.edition),
+    'x-app-version-code': normalizeTraeVersionCode(identity.buildVersion, credential.edition, options.route),
+    'x-ide-version-code': normalizeTraeVersionCode(identity.buildVersion, credential.edition, options.route),
     'x-custom-trace-id': traceId,
     'x-flow-traceparent': `04-${traceId}-${traceId.slice(0, 16)}-01`,
     'request-traffic-type': 'prod',
