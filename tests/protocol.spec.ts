@@ -79,11 +79,30 @@ describe('Trae CN protocol draft', () => {
   it('uses the version code the current IDE sends when the build version is dotted', () => {
     // 2026-12-20: Trae CN 3.4.38 sends 20261124. Older codes get a smaller
     // roster: 20261123 lacks deepseek-v4.1-flash-1214 and doubao-seed-2.2-turbo,
-    // 20261124 includes them.
+    // 20261124 includes them. Only CN and SOLO CN are switched; see the next
+    // test for the international editions.
     expect(TRAE_VERSION_CODE_FALLBACK).toBe('20261124')
-    expect(normalizeTraeVersionCode('2.3.119685')).toBe('20261124')
+    expect(normalizeTraeVersionCode('2.3.119685', 'cn')).toBe('20261124')
+    expect(normalizeTraeVersionCode('2.3.119685', 'solo')).toBe('20261124')
     expect(normalizeTraeVersionCode(undefined)).toBe('20261124')
     expect(normalizeTraeVersionCode('')).toBe('20261124')
+  })
+
+  it('keeps the old version code for the unmeasured SG editions', () => {
+    // The roster is per gateway and nobody has compared SG codes yet, so the
+    // international installs must not inherit the CN value (PR #141 review).
+    for (const edition of ['sg', 'solo-sg'] as const) {
+      const sgCredential: TraeCredential = { ...credential, edition }
+      const sgIdentity: TraeIdentity = { ...identity, edition, buildVersion: '2.3.119685' }
+      const headers = buildTraeCnHeaders(sgCredential, sgIdentity, { requestId: 'sg' })
+      expect(headers['x-app-version-code']).toBe('20260716')
+      expect(headers['x-ide-version-code']).toBe('20260716')
+      expect(normalizeTraeVersionCode('2.3.119685', edition)).toBe('20260716')
+      expect(normalizeTraeVersionCode(undefined, edition)).toBe('20260716')
+      expect(normalizeTraeVersionCode('', edition)).toBe('20260716')
+    }
+    // A plain integer is still passed through verbatim on every edition.
+    expect(buildTraeCnHeaders({ ...credential, edition: 'sg' }, { ...identity, edition: 'sg', buildVersion: '20260901' })['x-app-version-code']).toBe('20260901')
   })
 
   it('keeps an already numeric build version as-is', () => {

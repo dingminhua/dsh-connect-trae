@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { TraeCredential } from './auth.ts'
 import type { TraeIdentity } from './identity.ts'
+import type { TraeEdition } from './paths.ts'
 import { identityHeaders } from './identity.ts'
 
 export const TRAE_CN_AGENT_TASK_PATH = '/api/agent/v3/create_agent_task'
@@ -68,21 +69,38 @@ export type TraeHeaderProfile = 'agent-task' | 'model-detail' | 'raw-chat' | 'na
  * `20261124`; Trae CN 3.4.38 sends that value on both headers. The real value
  * cannot be read from disk: `product.json` has `20250325` and `iCubeLastVersion`
  * is the dotted build (`2.3.119685`); the IDE gets it from server config.
+ *
+ * The roster is per gateway, so the value is per edition: only CN and SOLO CN
+ * have been measured. SG keeps the old code until someone repeats the
+ * comparison against the international gateway.
  */
 export const TRAE_VERSION_CODE_FALLBACK = '20261124'
 
-/** Keep a purely numeric build version; fall back when it cannot bind. */
-export function normalizeTraeVersionCode(buildVersion: string | undefined): string {
-  if (buildVersion === undefined || buildVersion.trim() === '') return TRAE_VERSION_CODE_FALLBACK
+/** Kept for sg / solo-sg: no international comparison yet, so nothing was changed there. */
+const TRAE_VERSION_CODE_INTL = '20260716'
+
+const VERSION_CODE_BY_EDITION: Readonly<Record<TraeEdition, string>> = {
+  cn: TRAE_VERSION_CODE_FALLBACK,
+  solo: TRAE_VERSION_CODE_FALLBACK,
+  sg: TRAE_VERSION_CODE_INTL,
+  'solo-sg': TRAE_VERSION_CODE_INTL,
+}
+
+/** Keep a purely numeric build version; fall back per edition when it cannot bind. */
+export function normalizeTraeVersionCode(buildVersion: string | undefined, edition: TraeEdition = 'cn'): string {
+  const fallback = VERSION_CODE_BY_EDITION[edition]
+  if (buildVersion === undefined || buildVersion.trim() === '') return fallback
   const trimmed = buildVersion.trim()
-  return /^\d+$/.test(trimmed) ? trimmed : TRAE_VERSION_CODE_FALLBACK
+  return /^\d+$/.test(trimmed) ? trimmed : fallback
 }
 
 /**
  * Headers shared by every Trae edition. The same shape is accepted by both
  * gateways (verified read-only on the international gateway 2026-09-15,
  * docs/INTL_SG_EVIDENCE.md §2.3: identical `x-app-id`, identity headers, and
- * `Cloud-IDE-JWT` auth), so there is no per-edition branch any more.
+ * `Cloud-IDE-JWT` auth), so there is no per-edition branch any more — except
+ * the version-code fallback, which now follows `credential.edition` (see
+ * `VERSION_CODE_BY_EDITION`).
  */
 export function buildTraeHeaders(
   credential: TraeCredential,
@@ -100,8 +118,8 @@ export function buildTraeHeaders(
     'x-app-id': options.appId ?? '6eefa01c-1036-4c7e-9ca5-d891f63bfcd8',
     ...identityHeaders(identity),
     // The upstream binds these as numbers; a dotted build string is rejected.
-    'x-app-version-code': normalizeTraeVersionCode(identity.buildVersion),
-    'x-ide-version-code': normalizeTraeVersionCode(identity.buildVersion),
+    'x-app-version-code': normalizeTraeVersionCode(identity.buildVersion, credential.edition),
+    'x-ide-version-code': normalizeTraeVersionCode(identity.buildVersion, credential.edition),
     'x-custom-trace-id': traceId,
     'x-flow-traceparent': `04-${traceId}-${traceId.slice(0, 16)}-01`,
     'request-traffic-type': 'prod',
