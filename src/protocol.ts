@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { TraeCredential } from './auth.ts'
 import type { TraeIdentity } from './identity.ts'
 import type { TraeEdition } from './paths.ts'
+import type { TraeChatRoute } from './solo.ts'
 import { identityHeaders } from './identity.ts'
 
 export const TRAE_CN_AGENT_TASK_PATH = '/api/agent/v3/create_agent_task'
@@ -81,12 +82,6 @@ export const TRAE_VERSION_CODE_FALLBACK = '20261124'
 /** Kept for sg / solo-sg and the enterprise route: not measured yet, nothing changed there. */
 const TRAE_VERSION_CODE_UNMEASURED = '20260716'
 
-/**
- * Which pool a request is bound for. `enterprise` is the tenant gateway
- * (`console.enterprise.trae.cn`); `solo` is the measured CN consumer pool.
- */
-export type TraeVersionRoute = 'solo' | 'enterprise'
-
 const VERSION_CODE_BY_EDITION: Readonly<Record<TraeEdition, string>> = {
   cn: TRAE_VERSION_CODE_FALLBACK,
   solo: TRAE_VERSION_CODE_FALLBACK,
@@ -102,7 +97,7 @@ const VERSION_CODE_BY_EDITION: Readonly<Record<TraeEdition, string>> = {
 export function normalizeTraeVersionCode(
   buildVersion: string | undefined,
   edition: TraeEdition = 'cn',
-  route: TraeVersionRoute = 'solo',
+  route: TraeChatRoute = 'solo',
 ): string {
   const fallback = route === 'enterprise' ? TRAE_VERSION_CODE_UNMEASURED : VERSION_CODE_BY_EDITION[edition]
   if (buildVersion === undefined || buildVersion.trim() === '') return fallback
@@ -121,7 +116,7 @@ export function normalizeTraeVersionCode(
 export function buildTraeHeaders(
   credential: TraeCredential,
   identity: TraeIdentity,
-  options: { appId?: string; requestId?: string; profile?: TraeHeaderProfile; route?: TraeVersionRoute | undefined } = {},
+  options: { appId?: string; requestId?: string; profile?: TraeHeaderProfile; route?: TraeChatRoute | undefined } = {},
 ): Record<string, string> {
   const requestId = options.requestId ?? randomUUID()
   const traceId = requestId.replaceAll('-', '').slice(0, 32)
