@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+#### CN SOLO 主对话改走 agent-v3 create_agent_task（issue #142）
+
+`llm_utils_chat` 辅助入口对部分 CN 账号持续返回 `4011 soft_rate`，而同一账号的
+Trae CN 官方客户端主对话正常。新增经实测验证的 agent-v3 传输：
+`POST https://api5-normal.mchost.guru/api/agent/v3/create_agent_task`，AES-256-GCM
+请求体，`solo_agent` / `mode_type=2`，SSE 的 `thought` / `tool_call` / `token_usage` /
+`turn_completion` 转换为现有桥接事件；工具参数分片合并、`run_mcp` 解包，并在工具
+结果后用 transcript 续轮，避免重复调用同一工具。
+
+CN 面板的主 client、号池 failover client 与账号探测 client 走新路径；非 CN 面板与
+当前轮带图的请求保留原 `llm_utils_chat` 路径（图片上传尚未接入），旧的
+`llm_utils_chat` 仍作为回退。模型目录未变。
+
+验证：纯文本、单工具调用、工具结果回灌与带 199 个 DSH 工具声明的请求均正常；
+新增 `tests/agent-v3.spec.ts`，`pnpm run check` 全绿（135 文件 / 1733 例）。
+
 ## 4.19.25 (2026-12-20)
 
 ### Fixes

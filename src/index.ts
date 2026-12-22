@@ -1255,9 +1255,11 @@ export function apply(ctx: Context, config: Config): void {
       ...panel === 'enterprise' ? { route: 'enterprise' as const } : {},
       log: (message, detail) => ctx.logger.warn(message, detail),
     })
-    // Keep the native llm_utils_chat bridge as the only chat route: unlike the
-    // polling Remote session API, it preserves Trae's structured tool_calls so
-    // DSH can execute local read/write/bash tools and continue the agent loop.
+    // Keep the native SOLO bridge as the only chat route: CN fronts agent-v3
+    // create_agent_task (with llm_utils_chat as the image/fallback path); other
+    // panels keep llm_utils_chat. Unlike the polling Remote session API, it
+    // preserves Trae's structured tool_calls so DSH can execute local
+    // read/write/bash tools and continue the agent loop.
     // A wire resolver maps each display model id to its real llm_utils_chat
     // config_name. It is populated once at startup from get_detail_param and
     // never depends on a user-refreshed or re-saved directory, so Seed-Code and
@@ -1297,6 +1299,7 @@ export function apply(ctx: Context, config: Config): void {
         credential: () => store.resolve(),
         identity,
         route,
+        agentV3: panel === 'cn',
         log: (message, detail) => ctx.logger.warn(message, detail),
       })
       const bridge = new TraeSoloBridge(client, catalog, wireResolver, (message, detail) => ctx.logger.warn(message, detail), () => cacheUsageBackfillEnabled(current()))
@@ -1917,6 +1920,7 @@ export function apply(ctx: Context, config: Config): void {
       },
       identity: () => stack.identity(),
       route: stack.routeOf(providerOfPanel(panel)),
+      agentV3: panel === 'cn',
       log: (message, detail) => ctx.logger.warn(message, detail),
     })
     return { accountId, client: new TraeSoloBridge(client, stack.catalog, stack.wireResolver, (message, detail) => ctx.logger.warn(message, detail), () => cacheUsageBackfillEnabled(current())) }

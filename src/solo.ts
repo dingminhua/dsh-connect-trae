@@ -3,6 +3,7 @@ import type { TraeCredential } from './auth.ts'
 import type { TraeIdentity } from './identity.ts'
 import { TRAE_CHANNEL_PRIORITY, TRAE_SOLO_FUNCTION } from './model-order.ts'
 import { buildTraeCnHeaders, traeEndpoint } from './protocol.ts'
+import { runTraeAgentV3Chat } from './agent-v3.ts'
 import { normalizeTraeToolSchema } from './raw-chat.ts'
 import { parseTraeActivityDiscount, type TraeActivityDiscount } from './promo.ts'
 import { assertSupportedRegion, REGION_GATEWAYS, TRAE_ENTERPRISE_HOST, regionOfCredential, type TraeRegion } from './region.ts'
@@ -295,6 +296,15 @@ export interface TraeSoloClientOptions {
   route?: TraeChatRoute
   fetchImpl?: typeof fetch
   log?: (message: string, detail?: unknown) => void
+  /**
+   * CN consumer panels route chat through agent-v3 `create_agent_task`
+   * instead of the `llm_utils_chat` helper. The bridge remains the only
+   * OpenAI-shaped chat route; this selects its upstream transport. Requests
+   * carrying current-turn images return `undefined` from the agent-v3 path and
+   * fall back to the legacy route rather than dropping the image. The
+   * agent-v3 origin is fixed; `baseUrl` only affects the legacy path.
+   */
+  agentV3?: boolean
 }
 
 /** Which chat pool a client is pinned to. */
@@ -474,7 +484,16 @@ export class TraeSoloUpstreamClient {
     }
   }
 
-  async chatStream(bodyJson: string, signal?: AbortSignal, functionName?: string): Promise<TraeChatResult> {
+  async chatStream(
+    bodyJson: string,
+    signal?: AbortSignal,
+    functionName?: string,
+    requestedModel?: string,
+  ): Promise<TraeChatResult> {
+    if (this.options.agentV3 === true) {
+      const result = await runTraeAgentV3Chat({ options: this.options, fetchImpl: this.fetchImpl }, bodyJson, signal, requestedModel)
+      if (result !== undefined) return result
+    }
     let prepared: string
     try { prepared = prepareSoloBody(bodyJson, undefined, functionName) }
     catch { return { ok: false, status: 400, kind: 'client', message: 'invalid JSON request' } }

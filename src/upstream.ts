@@ -48,7 +48,18 @@ export class TraeStreamFailure extends Error {
 }
 
 export interface TraeUpstreamClient {
-  chatStream(bodyJson: string, signal?: AbortSignal): Promise<TraeChatResult>
+  /**
+   * The two extra optional parameters let a transport see the original
+   * request's function/model before the bridge rewrites them to wire names.
+   * Implementations that do not need them (including the wrappers) ignore
+   * them.
+   */
+  chatStream(
+    bodyJson: string,
+    signal?: AbortSignal,
+    functionName?: string,
+    requestedModel?: string,
+  ): Promise<TraeChatResult>
   /**
    * Optional cache accounting for one completed request (issue #136).
    *

@@ -1280,7 +1280,7 @@ export class TraeSoloBridge implements TraeUpstreamClient {
      */
     const sessionUsageLookup = this.upstream.sessionUsage?.bind(this.upstream)
     const sessionUsage = this.cacheUsageBackfill?.() === true ? sessionUsageLookup : undefined
-    const first = await this.upstream.chatStream(prepared, signal)
+    const first = await this.upstream.chatStream(prepared, signal, undefined, model)
     if (!first.ok) return first
     const answered = await bridgeTraeSoloStreamOrFail(first.response, model, this.log, sessionUsage)
     if (!answered.ok || answered.residueOnly !== true) return answered
@@ -1308,7 +1308,7 @@ export class TraeSoloBridge implements TraeUpstreamClient {
       model,
       tools,
     })
-    const second = await this.upstream.chatStream(prepared, signal)
+    const second = await this.upstream.chatStream(prepared, signal, undefined, model)
     if (!second.ok) return second
     return await bridgeTraeSoloStreamOrFail(second.response, model, this.log, sessionUsage)
   }

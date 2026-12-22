@@ -24,8 +24,9 @@ export interface TraeAgentTaskBody {
 }
 
 /**
- * Evidence-bounded body draft. It is intentionally pure and offline; the
- * network client remains disabled until a controlled request validates it.
+ * Offline body draft kept for its original inline-chat probe. The validated
+ * CN main-chat transport is src/agent-v3.ts (`create_agent_task`); this helper
+ * is not used by TraeSoloUpstreamClient.
  */
 export function buildTraeAgentTaskBody(
   messages: readonly OpenAITextMessage[],

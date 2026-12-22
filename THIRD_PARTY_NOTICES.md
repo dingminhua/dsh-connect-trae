@@ -9,6 +9,7 @@
 | 参考项目 | 仓库 | 参考内容 | 许可证 |
 | --- | --- | --- | --- |
 | `dsh-trae-api` | <https://github.com/Wang-JQ77/dsh-trae-api> | Trae 上游协议（认证、会话、模型目录）的参考与失败样本分析（见 `docs/ANALYSIS.md`、`docs/ANALYSIS_CONCLUSION.md`、`docs/SOLO_ROUTE_DECISION.md`） | MIT |
+| `trae2api-hub` | <https://github.com/shuishuipingan/trae2api-hub> | CN agent-v3 `create_agent_task` 的公开协议实测记录（issue #35）与边界样本；本项目为独立 TypeScript 实现，未复制其源码 | MIT |
 | `laojichao/trae-local-api` | <https://github.com/laojichao/trae-local-api> | `dsh-trae-api` 的直接上游，仅作为 Trae 协议调研线索，本项目未复用其代码（见 `docs/SOLO_ROUTE_DECISION.md`） | 未声明（保留所有权利） |
 
 ## 合规说明
