@@ -71,35 +71,35 @@ export type TraeHeaderProfile = 'agent-task' | 'model-detail' | 'raw-chat' | 'na
  * cannot be read from disk: `product.json` has `20250325` and `iCubeLastVersion`
  * is the dotted build (`2.3.119685`); the IDE gets it from server config.
  *
- * The roster is per gateway, so the value is per route: only the CN consumer
- * pool has been measured. SG (international) and the enterprise tenant pool
- * keep the old code until someone repeats the comparison against their
- * gateways — an enterprise credential carries `edition: 'cn'`, so the edition
- * alone cannot tell the two pools apart.
+ * The roster is per gateway. CN consumer and enterprise tenant pools now both
+ * use the measured code; SG (international) keeps the old code until someone
+ * repeats the comparison against that gateway. An enterprise credential carries
+ * `edition: 'cn'`, so the route is still passed explicitly even though the CN
+ * editions already select the new value.
  */
 export const TRAE_VERSION_CODE_FALLBACK = '20261124'
 
-/** Kept for sg / solo-sg and the enterprise route: not measured yet, nothing changed there. */
-const TRAE_VERSION_CODE_UNMEASURED = '20260716'
+/** SG international fallback: no comparable roster measurement yet. */
+const TRAE_VERSION_CODE_SG = '20260716'
 
 const VERSION_CODE_BY_EDITION: Readonly<Record<TraeEdition, string>> = {
   cn: TRAE_VERSION_CODE_FALLBACK,
   solo: TRAE_VERSION_CODE_FALLBACK,
-  sg: TRAE_VERSION_CODE_UNMEASURED,
-  'solo-sg': TRAE_VERSION_CODE_UNMEASURED,
+  sg: TRAE_VERSION_CODE_SG,
+  'solo-sg': TRAE_VERSION_CODE_SG,
 }
 
 /**
  * Keep a purely numeric build version; fall back per edition and route when it
- * cannot bind. The enterprise route always uses the old code regardless of
- * the credential's edition.
+ * cannot bind. The enterprise route uses the measured CN code; SG editions
+ * keep their unmeasured fallback.
  */
 export function normalizeTraeVersionCode(
   buildVersion: string | undefined,
   edition: TraeEdition = 'cn',
   route: TraeChatRoute = 'solo',
 ): string {
-  const fallback = route === 'enterprise' ? TRAE_VERSION_CODE_UNMEASURED : VERSION_CODE_BY_EDITION[edition]
+  const fallback = route === 'enterprise' ? TRAE_VERSION_CODE_FALLBACK : VERSION_CODE_BY_EDITION[edition]
   if (buildVersion === undefined || buildVersion.trim() === '') return fallback
   const trimmed = buildVersion.trim()
   return /^\d+$/.test(trimmed) ? trimmed : fallback

@@ -105,18 +105,18 @@ describe('Trae CN protocol draft', () => {
     expect(buildTraeCnHeaders({ ...credential, edition: 'sg' }, { ...identity, edition: 'sg', buildVersion: '20260901' })['x-app-version-code']).toBe('20260901')
   })
 
-  it('keeps the old version code on the enterprise route even for a CN credential', () => {
+  it('uses the measured CN version code on the enterprise route for a CN credential', () => {
     // An enterprise (tenant) credential carries edition 'cn' / 'solo' — the
     // edition alone cannot tell the two pools apart, so the route decides.
     for (const edition of ['cn', 'solo'] as const) {
       const tenantCredential: TraeCredential = { ...credential, edition, tenantId: 'tenant-1' }
       const tenantIdentity: TraeIdentity = { ...identity, edition, buildVersion: '2.3.119685' }
       const headers = buildTraeCnHeaders(tenantCredential, tenantIdentity, { requestId: 'tenant', route: 'enterprise' })
-      expect(headers['x-app-version-code']).toBe('20260716')
-      expect(headers['x-ide-version-code']).toBe('20260716')
-      expect(normalizeTraeVersionCode('2.3.119685', edition, 'enterprise')).toBe('20260716')
-      expect(normalizeTraeVersionCode(undefined, edition, 'enterprise')).toBe('20260716')
-      expect(normalizeTraeVersionCode('', edition, 'enterprise')).toBe('20260716')
+      expect(headers['x-app-version-code']).toBe('20261124')
+      expect(headers['x-ide-version-code']).toBe('20261124')
+      expect(normalizeTraeVersionCode('2.3.119685', edition, 'enterprise')).toBe('20261124')
+      expect(normalizeTraeVersionCode(undefined, edition, 'enterprise')).toBe('20261124')
+      expect(normalizeTraeVersionCode('', edition, 'enterprise')).toBe('20261124')
       // The same credential on the consumer route still gets the new value.
       expect(buildTraeCnHeaders(tenantCredential, tenantIdentity, { requestId: 'cn' })['x-app-version-code']).toBe('20261124')
     }
