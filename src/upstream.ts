@@ -5,6 +5,7 @@ export type TraeUpstreamErrorKind =
   | 'not_found'
   | 'server'
   | 'client'
+  | 'unsupported'
   | 'unconfigured'
 
 export type TraeChatResult =

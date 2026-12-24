@@ -90,6 +90,7 @@ const STATUS_BY_KIND: Readonly<Record<TraeUpstreamErrorKind, number>> = {
   not_found: 502,
   server: 502,
   client: 400,
+  unsupported: 501,
   unconfigured: 503,
 }
 

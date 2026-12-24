@@ -81,6 +81,7 @@ export interface TraeFailure {
  *    rate-limit wording, so one stray "quota" would mis-file it as unretryable.
  */
 const TRAE_ERROR_HINTS: Readonly<Record<number, string>> = {
+  1001: 'Trae could not authenticate the request; the stored credential needs to be refreshed or replaced',
   3004: 'Trae throttled the shared request queue for this account (a rate limit, not the credit balance)',
   4017: 'Trae temporarily restricted this account through risk control',
   1005: 'Trae requires a paid plan for this model; the current account\'s plan does not cover it',
@@ -168,6 +169,7 @@ export function describeTraeFailure(failure: TraeFailure): string {
  * condition that is retryable by definition.
  */
 function classifyTraeFailure(failure: TraeFailure): { status: number; kind: TraeUpstreamErrorKind } {
+  if (failure.code === 1001) return { status: 401, kind: 'authentication' }
   if (failure.code === 1005 || failure.code === 4008) return { status: 402, kind: 'hard_credit' }
   if (failure.code === 3004 || failure.code === 4011 || failure.code === 4017) return { status: 429, kind: 'soft_rate' }
   return { status: 400, kind: 'client' }

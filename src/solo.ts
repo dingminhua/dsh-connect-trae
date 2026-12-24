@@ -3,6 +3,7 @@ import type { TraeCredential } from './auth.ts'
 import type { TraeIdentity } from './identity.ts'
 import { TRAE_CHANNEL_PRIORITY, TRAE_SOLO_FUNCTION } from './model-order.ts'
 import { buildTraeCnHeaders, traeEndpoint } from './protocol.ts'
+import { runTraeAgentV3Chat } from './agent-v3.ts'
 import { normalizeTraeToolSchema } from './raw-chat.ts'
 import { parseTraeActivityDiscount, type TraeActivityDiscount } from './promo.ts'
 import { assertSupportedRegion, REGION_GATEWAYS, TRAE_ENTERPRISE_HOST, regionOfCredential, type TraeRegion } from './region.ts'
@@ -84,13 +85,19 @@ export { TRAE_SOLO_FUNCTION }
  * with no wire target and its call fails with a readable upstream message
  * rather than being hidden (see mergeTraeModelSources).
  *
- * The list itself lives in {@link TRAE_CHANNEL_PRIORITY} (`model-order.ts`) and
- * is aliased here, not copied: the card groups its rows by these same names in
- * this same order.
+ * The legacy discovery list is deliberately separate from the display priority
+ * in {@link TRAE_CHANNEL_PRIORITY}: CN agent-v3 adds `solo_agent` for display,
+ * while enterprise/international legacy discovery must keep the original five
+ * (CN) / four (AI) `llm_utils_chat` functions.
  */
-export const TRAE_DIRECTORY_FUNCTIONS: Readonly<Record<TraeRegion, readonly string[]>> = TRAE_CHANNEL_PRIORITY
+export const TRAE_DIRECTORY_FUNCTIONS: Readonly<Record<TraeRegion, readonly string[]>> = {
+  cn: ['solo_work_remote', TRAE_SOLO_FUNCTION, 'solo_agent_remote', 'chat_v3', 'solo_coder'],
+  ai: ['solo_work_remote', TRAE_SOLO_FUNCTION, 'solo_agent_remote', 'chat_v3'],
+}
 export const TRAE_SOLO_CHAT_PATH = '/api/agent/v3/llm_utils_chat'
 export const TRAE_SOLO_MODELS_PATH = '/api/ide/v1/get_detail_param'
+/** Official main-chat roster used by the CN agent-v3 transport. */
+export const TRAE_AGENT_V3_DIRECTORY_FUNCTIONS = ['solo_agent'] as const
 /**
  * Trae's commercial billing record for one SOLO request (issue #136).
  *
@@ -295,6 +302,13 @@ export interface TraeSoloClientOptions {
   route?: TraeChatRoute
   fetchImpl?: typeof fetch
   log?: (message: string, detail?: unknown) => void
+  /**
+   * CN consumer panels use the official agent-v3 `create_agent_task` transport
+   * for chat and its `solo_agent` model roster. Current-turn images are rejected
+   * explicitly until the agent-v3 upload pipeline exists; the legacy
+   * `llm_utils_chat` path remains for non-CN/enterprise routes.
+   */
+  agentV3?: boolean
 }
 
 /** Which chat pool a client is pinned to. */
@@ -346,7 +360,10 @@ export class TraeSoloUpstreamClient {
     const headers = { ...buildTraeCnHeaders(credential, identity, { route: this.options.route }), Accept: 'application/json' }
     const byId = new Map<string, TraeSoloModel>()
     const failures: string[] = []
-    for (const directoryFunction of TRAE_DIRECTORY_FUNCTIONS[region]) {
+    const directoryFunctions = this.options.agentV3 === true
+      ? TRAE_AGENT_V3_DIRECTORY_FUNCTIONS
+      : TRAE_DIRECTORY_FUNCTIONS[region]
+    for (const directoryFunction of directoryFunctions) {
       let list: unknown[]
       try {
         const response = await this.fetchImpl(traeEndpoint(base, TRAE_SOLO_MODELS_PATH), {
@@ -475,6 +492,10 @@ export class TraeSoloUpstreamClient {
   }
 
   async chatStream(bodyJson: string, signal?: AbortSignal, functionName?: string): Promise<TraeChatResult> {
+    if (this.options.agentV3 === true) {
+      const result = await runTraeAgentV3Chat({ options: this.options, fetchImpl: this.fetchImpl }, bodyJson, signal)
+      if (result !== undefined) return result
+    }
     let prepared: string
     try { prepared = prepareSoloBody(bodyJson, undefined, functionName) }
     catch { return { ok: false, status: 400, kind: 'client', message: 'invalid JSON request' } }
@@ -538,6 +559,29 @@ export class TraeSoloUpstreamClient {
       return { ok: false, status: 200, kind: 'client', message: classified.refusal }
     }
     const text = (await response.text()).slice(0, 1024)
+    // International Free accounts can be refused by `solo_work_remote` with
+    // 1005 even though the same model answers on `solo_work_lite`. The directory
+    // intentionally prefers remote for its richer roster, so keep that mapping
+    // and retry only this concrete, non-billable plan gate. CN and enterprise
+    // routes are unchanged.
+    if (this.options.route !== 'enterprise'
+      && regionOfCredential(credential) === 'ai'
+      && response.status === 402
+      && /"code"\s*:\s*1005\b/u.test(text)) {
+      try {
+        const payload = JSON.parse(prepared) as Record<string, unknown>
+        if (payload['function'] === 'solo_work_remote') {
+          payload['function'] = TRAE_SOLO_FUNCTION
+          const retry = await this.fetchImpl(traeEndpoint(base, TRAE_SOLO_CHAT_PATH), {
+            method: 'POST', headers, body: JSON.stringify(payload), signal: signal ?? AbortSignal.timeout(120_000),
+          })
+          if (retry.ok) return { ok: true, response: retry }
+        }
+      } catch {
+        // Keep the original, more specific plan-gate refusal when the fallback
+        // cannot be attempted or is itself refused.
+      }
+    }
     this.options.log?.('dsh-connect-trae: llm_utils_chat rejected', {
       status: response.status,
       model: JSON.parse(prepared)['model'],

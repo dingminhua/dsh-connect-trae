@@ -78,6 +78,21 @@ describe('Trae loopback shim', () => {
     expect(await response.text()).toContain('protocol is not configured')
   })
 
+  it('preserves an unsupported 501 through the shim', async () => {
+    const shim = await start({
+      async chatStream() {
+        return { ok: false, status: 501, kind: 'unsupported', message: 'image upload is not supported yet' }
+      },
+    })
+    const response = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${shim.token()}` },
+      body: JSON.stringify({ model: 'DeepSeek-V4-Flash-Official', messages: [] }),
+    })
+    expect(response.status).toBe(501)
+    expect(await response.text()).toContain('image upload is not supported yet')
+  })
+
   it('aborts upstream when the inbound request closes', async () => {
     let seenSignal: AbortSignal | undefined
     let enteredResolve!: () => void

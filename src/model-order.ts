@@ -47,13 +47,12 @@ export const TRAE_SOLO_FUNCTION = 'solo_work_lite'
 /**
  * The chat functions of one region, in PRIORITY order.
  *
- * Two consumers read it, and both mean "priority", which is why they can share
- * one array: the wire asks these functions in order and the first to list a
- * config owns it (`solo.ts`), and the card draws the groups in the same order so
- * the row a user sees first is the one the resolver prefers.
+ * The card draws groups in this order. Legacy wire discovery has its own list
+ * in `solo.ts`: CN agent-v3 adds `solo_agent` for display without making it a
+ * callable `llm_utils_chat` function for enterprise/international.
  */
 export const TRAE_CHANNEL_PRIORITY: Readonly<Record<TraeRegion, readonly string[]>> = {
-  cn: ['solo_work_remote', TRAE_SOLO_FUNCTION, 'solo_agent_remote', 'chat_v3', 'solo_coder'],
+  cn: ['solo_agent', 'solo_work_remote', TRAE_SOLO_FUNCTION, 'solo_agent_remote', 'chat_v3', 'solo_coder'],
   ai: ['solo_work_remote', TRAE_SOLO_FUNCTION, 'solo_agent_remote', 'chat_v3'],
 }
 
@@ -194,7 +193,9 @@ export function filterTraeModels<T extends TraeOrderableModel>(rows: readonly T[
  * solo request" shape issue #52 asked about.
  */
 export const TRAE_COMMON_FUNCTIONS: Readonly<Record<TraeRegion, readonly string[]>> = {
-  cn: ['solo_work_remote', TRAE_SOLO_FUNCTION],
+  // CN consumer chat is agent-v3 / solo_agent; enterprise still uses the legacy
+  // remote/lite channels, so keep those in the common view as well.
+  cn: ['solo_agent', 'solo_work_remote', TRAE_SOLO_FUNCTION],
   ai: ['solo_work_remote', TRAE_SOLO_FUNCTION],
 }
 

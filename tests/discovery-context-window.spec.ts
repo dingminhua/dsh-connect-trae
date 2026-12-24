@@ -128,7 +128,7 @@ function stubUpstream(): void {
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: { body?: string }) => {
     const url = String(input)
     if (url.includes('/api/remote/v1/models')) {
-      return new Response(JSON.stringify({ code: 0, data: { list: [{ function: 'solo_work_remote', models: remoteRows }] } }), { status: 200, headers: { 'content-type': 'application/json' } })
+      return new Response(JSON.stringify({ code: 0, data: { list: [{ function: 'solo_agent', models: remoteRows }] } }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     if (url.includes('get_detail_param') && !url.includes('batch_get_detail_param')) {
       return new Response(JSON.stringify({ config_info_list: wireRows }), { status: 200, headers: { 'content-type': 'application/json' } })

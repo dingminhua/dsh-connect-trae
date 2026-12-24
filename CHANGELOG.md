@@ -1,5 +1,39 @@
 # Changelog
 
+## 4.20.0 (2026-12-25)
+
+### Fixes
+
+#### CN SOLO 主对话切到 agent-v3 `create_agent_task`（issue #149）
+
+Trae CN 3.4.42/3.4.44 将官方主对话从 `llm_utils_chat` 移到
+`api/agent/v3/create_agent_task`，并要求 harness 请求头与 masticate
+AES-256-GCM 请求体。旧入口继续发送明文 JSON，因而出现
+`4011 access_rejected [U002]` / `1001`，但同账号的目录、用量、签到和刷新仍正常。
+
+CN 消费面板的主对话、号池 failover 与账号探测现在走 agent-v3，模型目录也改为
+官方 `solo_agent` 名册，避免把 `chat_v3` / `solo_coder` 专属模型送进不支持的
+`solo_agent` 通道。请求体按
+`x-request-pin` 派生密钥、以 `x-requested-at` 为 AAD 加密，`thought` /
+`tool_call` / `token_usage` / `turn_completion` 转回现有 SOLO 桥接事件。工具声明、
+参数分片合并、`run_mcp` 解包和工具结果续轮均已覆盖离线回归。协议密钥保留
+`TRAE_AGENT_V3_BASE_KEY` 覆盖入口，便于上游轮换时无需改代码。
+
+`HTTP 403 + 4011/access_rejected` 现在映射为 `429 soft_rate`，不再误判为登录凭据
+失效并把账号永久排除；`1001 not able to authenticate` 则映射为
+`401 authentication`，触发刷新或换号。非 CN 与企业版保留原路径；当前轮带图请求
+在图片上传管道接入前明确返回 `501`，不再悄悄走已知会被拒的旧 CN 入口。
+
+#### 国际版 Free 账号的 remote 套餐门禁回退到 lite
+
+国际版目录优先把同时出现在多个通道的模型归到 `solo_work_remote`，但 Free 账号
+在该通道会收到 `1005`，同一模型在 `solo_work_lite` 却能正常回答。现在仅对国际版
+消费池的 `solo_work_remote + HTTP 402/1005` 重试一次 `solo_work_lite`；CN、企业版
+和其他错误码不重试。实测国际版 Free 账号的 `gpt-5.2` 可正常返回。
+
+验证：`pnpm run check` 135 个文件 / 1748 个测试通过，`pnpm run verify:privacy`
+17 项通过且无 SKIP；真实 CN 与国际版账号均完成最小对话冒烟测试。
+
 ## 4.19.26 (2026-12-22)
 
 ### Fixes

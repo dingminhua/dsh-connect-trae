@@ -85,6 +85,7 @@ export const TRAE_PROBE_TIMEOUT_MS = 30_000
  *    and carries the upstream text, so the user retests once the quota is back.
  */
 const CODE_VERDICTS: Readonly<Record<number, TraeProbeVerdict>> = {
+  1001: 'auth',
   1005: 'gated',
   4001: 'unsupported',
   4008: 'unknown',
@@ -140,6 +141,13 @@ export function classifyProbeResult(result: TraeChatResult, outputSeen: boolean)
       : { verdict: 'unknown', detail: 'the stream ended without any output' }
   }
   const message = result.message.trim() === '' ? `HTTP ${result.status}` : result.message
+  // Issue #149: the new gateway can answer HTTP 403 with `4011
+  // access_rejected`. That is a route/policy refusal, not a rejected login.
+  // Check the upstream code before the generic 401/403 branch so the account
+  // pool cools down and retries instead of permanently excluding the account.
+  if (/"code"\s*:\s*4011\b/u.test(message) || /access_rejected/iu.test(message)) {
+    return { verdict: 'rate_limited', detail: message }
+  }
   if (result.kind === 'authentication' || result.status === 401 || result.status === 403) {
     return { verdict: 'auth', detail: message }
   }

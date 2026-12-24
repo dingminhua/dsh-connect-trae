@@ -53,7 +53,7 @@ import { panelOfProvider, providerOfPanel, regionOfCredential, regionOfEdition, 
 import { createTraeShim } from './shim.ts'
 import type { TraeShim, TraeShimPool, TraeShimRoute } from './shim.ts'
 import { applyOfficialRoster, TraeOfficialRosterClient } from './official-roster.ts'
-import { TRAE_DIRECTORY_FUNCTIONS, TraeSoloUpstreamClient } from './solo.ts'
+import { TRAE_AGENT_V3_DIRECTORY_FUNCTIONS, TRAE_DIRECTORY_FUNCTIONS, TraeSoloUpstreamClient } from './solo.ts'
 import type { TraeChatRoute } from './solo.ts'
 import type { TraeChatResult, TraeUpstreamClient, TraeUpstreamErrorKind } from './upstream.ts'
 import { TraeSoloBridge, wireTargetsOf } from './solo-bridge.ts'
@@ -148,7 +148,7 @@ export { applyReasoningEffort, parseReasoningCapability, TRAE_REASONING_EFFORTS,
 export { TRAE_BADGE_TONES, traeModelBadge, type TraeBadgeTone, type TraeModelBadge } from './model-badge.ts'
 export { refreshTraeCredential, type TraeRefreshDevice } from './refresh.ts'
 export { decodeTraeEvent, SseDecoder, type SseEvent, type TraeStreamEvent } from './sse.ts'
-export { prepareSoloBody, TraeSoloUpstreamClient, TRAE_SOLO_CHAT_PATH, TRAE_SOLO_FUNCTION, TRAE_SOLO_MODELS_PATH, type TraeSoloClientOptions } from './solo.ts'
+export { prepareSoloBody, TraeSoloUpstreamClient, TRAE_AGENT_V3_DIRECTORY_FUNCTIONS, TRAE_SOLO_CHAT_PATH, TRAE_SOLO_FUNCTION, TRAE_SOLO_MODELS_PATH, type TraeSoloClientOptions } from './solo.ts'
 export { bridgeTraeSoloStream, describeTraeFailure, TraeSoloBridge, wireTargetsOf, type TraeFailure, type TraeWireTarget } from './solo-bridge.ts'
 export { TraeSoloRemoteCatalogClient, TRAE_SOLO_REMOTE_BASE, type TraeSoloRemoteCatalogOptions } from './solo-remote.ts'
 export { TraeDelegatingUpstreamClient } from './delegating-upstream.ts'
@@ -775,6 +775,7 @@ const POOL_OUTCOME_BY_KIND: Readonly<Record<TraeUpstreamErrorKind, TraePoolOutco
   server: 'unavailable',
   not_found: 'not-found',
   client: 'failed',
+  unsupported: 'failed',
   unconfigured: 'failed',
 }
 
@@ -1178,6 +1179,7 @@ export function apply(ctx: Context, config: Config): void {
       credential: () => store.resolve(),
       identity,
       ...panel === 'enterprise' ? { route: 'enterprise' as const } : {},
+      agentV3: panel === 'cn',
       log: (message, detail) => ctx.logger.warn(message, detail),
     })
     const remoteCatalog = new TraeSoloRemoteCatalogClient({
@@ -1297,6 +1299,7 @@ export function apply(ctx: Context, config: Config): void {
         credential: () => store.resolve(),
         identity,
         route,
+        agentV3: panel === 'cn',
         log: (message, detail) => ctx.logger.warn(message, detail),
       })
       const bridge = new TraeSoloBridge(client, catalog, wireResolver, (message, detail) => ctx.logger.warn(message, detail), () => cacheUsageBackfillEnabled(current()))
@@ -1483,18 +1486,23 @@ export function apply(ctx: Context, config: Config): void {
         ])
         // Only the enterprise panel bills the tenant-pool models of source 2.
         const merged = mergeTraeModelSources(remote, wireModels, { allowTenantConfigured: panel === 'enterprise' })
-        // A row whose function is a NON-chat roster (solo_agent, builder_v3) is
-        // not callable through llm_utils_chat BY THAT FUNCTION — asking answers
-        // 4011/4001. The row is KEPT and only the function is cleared, so the
-        // bridge falls back to the default chat function. Dropping it would
-        // re-hide the nine `solo_agent`-only models issue #19 was opened about
-        // (gpt-5.5, gpt-5.6-*, gpt-6-astra, glm-5.2, kimi-k2.7-code,
-        // Dola-Seed-2.0-Code, deepseek-v4-flash-0731) precisely on a restricted
-        // network, where the directory group is the only attribution there is —
-        // and those models DO answer under the default function (measured). See
-        // `withChatCallableFunctions` for the full trail.
-        const callable = withChatCallableFunctions(merged, TRAE_DIRECTORY_FUNCTIONS[region])
-        const chatFunctions = TRAE_DIRECTORY_FUNCTIONS[region]
+        // CN consumer chat now uses agent-v3, whose official roster is
+        // `solo_agent`; enterprise/international keep the legacy llm_utils_chat
+        // function list. `withChatCallableFunctions` therefore judges each row
+        // against the transport that will actually serve it.
+        const directoryFunctions = panel === 'cn'
+          ? TRAE_AGENT_V3_DIRECTORY_FUNCTIONS
+          : TRAE_DIRECTORY_FUNCTIONS[region]
+        const transportRows = panel === 'cn' && wireModels.length > 0
+          ? merged.filter(model => model.wireFunction === undefined || model.wireFunction === 'solo_agent')
+          : merged
+        if (transportRows.length !== merged.length) {
+          ctx.logger.warn(`hiding ${merged.length - transportRows.length} CN model(s) pinned to legacy-only functions`, {
+            ids: merged.filter(model => !transportRows.includes(model)).map(model => model.id),
+          })
+        }
+        const callable = withChatCallableFunctions(transportRows, directoryFunctions)
+        const chatFunctions = directoryFunctions
         for (const model of merged) {
           if (model.wireFunction === undefined || chatFunctions.includes(model.wireFunction)) continue
           ctx.logger.warn(`model directory row is pinned to a non-chat function and will be called through the default chat function instead: ${model.id} (pinned to function ${model.wireFunction})`)
@@ -1917,6 +1925,7 @@ export function apply(ctx: Context, config: Config): void {
       },
       identity: () => stack.identity(),
       route: stack.routeOf(providerOfPanel(panel)),
+      agentV3: panel === 'cn',
       log: (message, detail) => ctx.logger.warn(message, detail),
     })
     return { accountId, client: new TraeSoloBridge(client, stack.catalog, stack.wireResolver, (message, detail) => ctx.logger.warn(message, detail), () => cacheUsageBackfillEnabled(current())) }
@@ -2012,6 +2021,7 @@ export function apply(ctx: Context, config: Config): void {
         },
         identity: () => stack.identity(),
         route: stack.routeOf(providerOfPanel(panel)),
+        agentV3: panel === 'cn',
         log: (message, detail) => ctx.logger.warn(message, detail),
       })
       // The wire resolver is the stack's live one, so a display id resolves to the

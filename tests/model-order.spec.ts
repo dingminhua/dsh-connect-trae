@@ -42,10 +42,17 @@ const row = (name: string, wireFunction?: string, wireConfigName?: string): Row 
 })
 
 describe('1. the channel priority is the region’s own wire order', () => {
+  it('keeps CN solo_agent rows visible in the default common view', () => {
+    expect(traeModelInView(row('agent-v3-model', 'solo_agent'), 'common', 'cn')).toBe(true)
+    expect(scopeTraeModels([row('agent-v3-model', 'solo_agent')], 'common', 'cn')).toHaveLength(1)
+    expect(traeModelInView(row('agent-v3-model', 'solo_agent'), 'common', 'ai')).toBe(false)
+  })
+
   it('lists the CN chat functions in the order the bridge prefers them', () => {
     // The list is shared with `solo.ts` (which re-exports it): a second copy
     // would let the card draw channels in an order the resolver does not use.
     expect(TRAE_CHANNEL_PRIORITY.cn).toEqual([
+      'solo_agent',
       'solo_work_remote',
       'solo_work_lite',
       'solo_agent_remote',
