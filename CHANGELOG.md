@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+#### Trae CN 更新后 available_tool_list 少于 10 项触发 4011
+
+Trae CN 2026-12-26 更新后，`create_agent_task` 要求 `available_tool_list` 至少包含 10 项；该字段为空或少于 10 项时返回 `403 / 4011 access_rejected [U002]`，被插件归类为 `429 soft_rate`，表现为账号池全部被排除。官方 3.4.44 客户端已在 `available_tool_list` 中发送内置工具名，插件仍按旧行为发送空数组。
+
+现在在 `buildAgentV3TaskBody` 中保留已有工具名，并用唯一占位槽位补足到 16 项；DSH 的真实工具声明仍通过 `mcp_tool_list` / `mcp_tool_name` 传递。新增回归测试覆盖无 MCP 工具与常规工具声明场景。
+
 ## 4.20.1 (2026-12-25)
 
 ### Fixes
