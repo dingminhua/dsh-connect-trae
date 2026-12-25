@@ -400,6 +400,26 @@ describe('traeWebUsage', () => {
     expect(result.accountName).toBe('pooled-user')
   })
 
+  it('migrates legacy UID-fusion pool members to one canonical row', async () => {
+    const oldId = 'a'.repeat(24)
+    const canonicalId = 'b'.repeat(24)
+    const deps = makeRoute()
+    deps.pool = {
+      preferences: () => ({ enabled: true, memberAccountIds: [oldId, canonicalId] }),
+      members: async () => [{ account: { id: canonicalId, accountName: 'demo-user' }, credits: { total: 5, expiringSoon: 0 } }],
+      canonicalAccountIds: async (_panel: TraePanel, ids: readonly string[]) => ids.map((id: string) => id === oldId ? canonicalId : id),
+      catalog: () => [{ id: 'free', name: 'Free', creditMultiplier: 0, contextWindow: 128_000 }],
+      checkinSupported: () => true,
+      otherAccounts: async () => [],
+    } as unknown as TraePoolDeps
+    const result = await traeWebUsage(deps, 'cn')
+    if (result.status !== 'signed-in') throw new Error('expected signed-in')
+    expect(result.pool?.memberAccountIds).toEqual([canonicalId])
+    expect(result.pool?.effectiveMemberAccountIds).toEqual([canonicalId])
+    expect(result.pool?.accounts).toHaveLength(1)
+    expect(result.pool?.accounts[0]).toMatchObject({ accountId: canonicalId, member: true })
+  })
+
   /**
    * Issue #11: the card renders the on/off checkbox from the Host's committed
    * answer rather than local state, so the switch cannot drift from what the

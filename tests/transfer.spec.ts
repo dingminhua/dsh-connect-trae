@@ -276,6 +276,17 @@ describe('export → import round-trip (pins the millisecond unit boundary)', ()
     // under a different key — a rescale or edition drift would fork the id.
     expect(traeAccountId(restored)).toBe(traeAccountId(credential))
   })
+
+  it('preserves uidFusionInfo across export and import', () => {
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    const fused: TraeCredential = {
+      accessToken: 'demo-token', userId: 'demo-old-user', host: 'https://api.trae.cn',
+      expiresAtMs: Date.now() + 60_000, edition: 'cn', source: 'dsh', uidFusionInfo,
+    }
+    const record = traeTransferRecordOf(fused, {})
+    expect(record.uidFusionInfo).toEqual(uidFusionInfo)
+    expect(credentialOfTransferRecord(record)).toMatchObject({ userId: 'demo-old-user', uidFusionInfo })
+  })
 })
 
 describe('knownRegionOfCredential (positive-match classifier)', () => {

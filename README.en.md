@@ -148,7 +148,7 @@ Notes:
 - **Automatic does not mean automatic sending.** It only lets DSH attach an image to that model; you still choose to attach one per message. The plugin never sends an image on your behalf.
 - **An automatically enabled row is shown ticked and read-only.** Under the union, unticking it would be re-applied immediately, so offering a clickable box would be a lie. There is currently no per-model "force off" escape hatch; if you want one, say so on issue #16.
 - Manual ticks still work for models Trae marks `false` (or does not mark), which is the escape hatch for "upstream does not say so, but it actually works".
-- **CN 4.20.0 does not have the agent-v3 image upload pipeline yet.** A current-turn image on the CN main-chat provider returns an explicit `501` instead of silently falling back to the rejected legacy endpoint; enterprise and international are unchanged.
+- **CN 4.20.1 adds agent-v3 image upload.** Current-turn images use the official IDE resource API and travel as `image_id` in `create_agent_task`; historical images stay text-only and are not re-uploaded. Enterprise and international keep their existing paths.
 
 ## Text-to-image (`trae_draw_image`)
 

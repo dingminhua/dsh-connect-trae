@@ -207,6 +207,8 @@ export interface TraePoolDeps {
    * cost an upstream call — {@link members} is not suitable there.
    */
   effectiveMemberAccountIds?(panel: TraePanel): Promise<readonly string[]>
+  /** Saved ids mapped through account aliases (for example UID fusion). */
+  canonicalAccountIds?(panel: TraePanel, ids: readonly string[]): Promise<readonly string[]>
   /** Last measured display name per saved id, for members whose sign-in is gone. */
   memberNames?(panel: TraePanel): Promise<Record<string, string>>
   /** Local sign-ins the pool does NOT cover, so the card can offer them to check. */
@@ -1045,7 +1047,10 @@ export async function traeWebPool(
   // this machine can reach, which is a superset — the pool only runs on what the
   // user checked. Rows carry it so the card can render a ghost (saved, unreachable)
   // as a distinct thing rather than as a member that silently does nothing.
-  const savedMembers = new Set(preferences.memberAccountIds ?? [])
+  const savedMemberIds = [...new Set(await pool.canonicalAccountIds?.(panel, preferences.memberAccountIds ?? [])
+    ?? preferences.memberAccountIds
+    ?? [])]
+  const savedMembers = new Set(savedMemberIds)
   const rows: { account: TraePoolAccount; member: boolean }[] = []
   const rowIds = new Set<string>()
   for (const row of ranked) {
@@ -1169,7 +1174,7 @@ export async function traeWebPool(
     // this Host hides the switch instead of writing a field the schema drops.
     ...preferences.perAccountCheckinDevice === undefined ? {} : { perAccountCheckinDevice: preferences.perAccountCheckinDevice === true },
     ...target.staleModelId === undefined ? {} : { staleTargetModelId: target.staleModelId },
-    ...preferences.memberAccountIds === undefined ? {} : { memberAccountIds: preferences.memberAccountIds },
+    ...preferences.memberAccountIds === undefined ? {} : { memberAccountIds: savedMemberIds },
     effectiveMemberAccountIds,
     ...Object.keys(memberNames).length === 0 ? {} : { memberNames },
     accounts,

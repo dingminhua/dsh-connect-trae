@@ -6,8 +6,8 @@
 import { createDecipheriv } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import {
-  AgentV3UnsupportedImageError,
   buildAgentV3TaskBody,
+  crc32Hex,
   encryptAgentV3Body,
   runTraeAgentV3Chat,
   translateAgentV3Response,
@@ -56,13 +56,15 @@ const echoTool = {
   },
 }
 
+const DEMO_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
+
 const imagePayload: Record<string, unknown> = {
   model: 'deepseek-v4.1-flash',
   messages: [{
     role: 'user',
     content: [
       { type: 'text', text: 'look' },
-      { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+      { type: 'image_url', image_url: { url: `data:image/png;base64,${DEMO_PNG_BASE64}` } },
     ],
   }],
 }
@@ -235,6 +237,26 @@ describe('agent-v3 request body', () => {
     expect(decryptAgentV3Body(encrypted.body, encrypted.pin, encrypted.requestedAt)).toBe('{"hello":"world"}')
   })
 
+  it('matches the standard CRC32 vector used by the upload header', () => {
+    expect(crc32Hex(Buffer.from('123456789'))).toBe('cbf43926')
+  })
+
+  it('numbers multiple current-turn images in upload order', () => {
+    const payload: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: 'compare' },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${DEMO_PNG_BASE64}` } },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${DEMO_PNG_BASE64}` } },
+      ] }],
+    }
+    const body = buildAgentV3TaskBody(payload, 'deepseek-v4.1-flash', credential, identity, undefined, ['image-one', 'image-two'])
+    const userInput = body['user_input'] as { messages: Array<{ type: string; text_content?: string; image_id?: string }> }
+    expect(userInput.messages[0]?.text_content).toContain('[Image #1]')
+    expect(userInput.messages[0]?.text_content).toContain('[Image #2]')
+    expect(userInput.messages.slice(1)).toEqual([{ type: 'image', image_id: 'image-one' }, { type: 'image', image_id: 'image-two' }])
+  })
+
   it('forwards metadata so session usage backfill keeps working', async () => {
     const response = translateAgentV3Response(agentV3Response([
       agentV3Event('metadata', { session_id: 'session-demo' }),
@@ -368,17 +390,105 @@ describe('agent-v3 through TraeSoloBridge', () => {
 })
 
 describe('agent-v3 fallbacks and errors', () => {
-  it('fails clearly when the current turn carries an image', async () => {
-    expect(() => buildAgentV3TaskBody(imagePayload, 'deepseek-v4.1-flash', credential, identity))
-      .toThrow(AgentV3UnsupportedImageError)
-    const { fetchImpl, requests } = recordingFetch(() => agentV3Response([]))
+  it('uploads current-turn images and includes their image ids in the task body', async () => {
+    const requests: CapturedRequest[] = []
+    let stage = 0
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const headers = new Headers(init?.headers)
+      requests.push({ url, method: init?.method ?? 'GET', headers: Object.fromEntries(headers.entries()), body: typeof init?.body === 'string' ? init.body : '' })
+      stage += 1
+      if (stage === 1) return new Response(JSON.stringify({ data: { session_key: 'session-demo', store_infos: [{ auth: 'upload-auth', store_uri: 'images/demo.png' }], upload_hosts: ['upload.example.com'] } }), { status: 200 })
+      if (stage === 2) {
+        const uploaded = new Uint8Array((init?.body as ArrayBuffer) ?? new ArrayBuffer(0))
+        expect(Buffer.from(uploaded).equals(Buffer.from(DEMO_PNG_BASE64, 'base64'))).toBe(true)
+        return new Response('', { status: 200 })
+      }
+      if (stage === 3) return new Response(JSON.stringify({ data: { override_resource_id: 'image-demo' } }), { status: 200 })
+      return agentV3Response([agentV3Event('thought', { thought: 'pong' }), agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true })])
+    }) as typeof fetch
     const client: TraeAgentV3Client = {
       options: { credential: async () => credential, identity: async () => identity, route: 'solo' },
       fetchImpl,
     }
     const result = await runTraeAgentV3Chat(client, JSON.stringify(imagePayload), undefined, 'deepseek-v4.1-flash')
-    expect(result).toMatchObject({ ok: false, status: 501, kind: 'unsupported' })
+    if (result === undefined) throw new Error('expected agent-v3 result')
+    expect(result.ok).toBe(true)
+    expect(requests.map(request => request.method)).toEqual(['POST', 'PUT', 'POST', 'POST'])
+    expect(requests[0]?.url).toContain('/api/ide/v1/get_resource_upload_url')
+    expect(requests[1]?.headers['content-crc32']).toMatch(/^[0-9a-f]{8}$/)
+    expect(requests[2]?.url).toContain('/api/ide/v1/commit_resource_upload_result')
+    const sent = JSON.parse(decryptAgentV3Body(
+      requests[3]?.body ?? '',
+      requests[3]?.headers['x-request-pin'] ?? '',
+      requests[3]?.headers['x-requested-at'] ?? '',
+    )) as { user_input: { messages: Array<{ type: string; image_id?: string }> }; query: string }
+    expect(sent.user_input.messages).toContainEqual({ type: 'image', image_id: 'image-demo' })
+    expect(sent.query).toContain('image-demo')
+  })
+
+  it('rejects a mislabelled image before making any network request', async () => {
+    const { fetchImpl, requests } = recordingFetch(() => agentV3Response([]))
+    const client: TraeAgentV3Client = { options: { credential: async () => credential, identity: async () => identity, route: 'solo' }, fetchImpl }
+    const result = await runTraeAgentV3Chat(client, JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 400, kind: 'client' })
     expect(requests).toHaveLength(0)
+  })
+
+  it('does not re-upload historical images on a tool-result continuation', async () => {
+    const { fetchImpl, requests } = recordingFetch(() => agentV3Response([
+      agentV3Event('thought', { thought: 'pong' }), agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true }),
+    ]))
+    const client: TraeAgentV3Client = { options: { credential: async () => credential, identity: async () => identity, route: 'solo' }, fetchImpl }
+    const result = await runTraeAgentV3Chat(client, JSON.stringify({
+      model: 'deepseek-v4.1-flash',
+      messages: [
+        { role: 'user', content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${DEMO_PNG_BASE64}` } }] },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call-demo', type: 'function', function: { name: 'echo', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'call-demo', content: 'done' },
+      ],
+      tools: [echoTool],
+    }))
+    expect(result).toMatchObject({ ok: true })
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.url).toContain('/api/agent/v3/create_agent_task')
+  })
+
+  it('maps an upload 429 to a retryable soft-rate failure', async () => {
+    let stage = 0
+    const fetchImpl = (async (): Promise<Response> => {
+      stage += 1
+      if (stage === 1) return new Response(JSON.stringify({ data: { session_key: 's', store_infos: [{ auth: 'a', store_uri: 'images/demo.png' }], upload_hosts: ['upload.example.com'] } }), { status: 200 })
+      return new Response('slow down', { status: 429 })
+    }) as typeof fetch
+    const rateCredential: TraeCredential = { ...credential, userId: 'rate-demo-user' }
+    const client: TraeAgentV3Client = { options: { credential: async () => rateCredential, identity: async () => identity, route: 'solo' }, fetchImpl }
+    const result = await runTraeAgentV3Chat(client, JSON.stringify(imagePayload))
+    expect(result).toMatchObject({ ok: false, status: 429, kind: 'soft_rate' })
+  })
+
+  it('caches uploaded images per canonical account identity', async () => {
+    let uploadUrlCalls = 0
+    let taskCalls = 0
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0]): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/ide/v1/get_resource_upload_url')) {
+        uploadUrlCalls += 1
+        return new Response(JSON.stringify({ data: { session_key: 's', store_infos: [{ auth: 'a', store_uri: 'images/demo.png' }], upload_hosts: ['upload.example.com'] } }), { status: 200 })
+      }
+      if (url.includes('/api/ide/v1/commit_resource_upload_result')) return new Response(JSON.stringify({ data: { override_resource_id: 'image-cache-demo' } }), { status: 200 })
+      if (url.startsWith('https://upload.example.com/')) return new Response('', { status: 200 })
+      taskCalls += 1
+      return agentV3Response([agentV3Event('thought', { thought: 'pong' }), agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true })])
+    }) as typeof fetch
+    const cachedCredential: TraeCredential = { ...credential, userId: 'cache-demo-user' }
+    const client: TraeAgentV3Client = { options: { credential: async () => cachedCredential, identity: async () => identity, route: 'solo' }, fetchImpl }
+    await runTraeAgentV3Chat(client, JSON.stringify(imagePayload))
+    await runTraeAgentV3Chat(client, JSON.stringify(imagePayload))
+    expect(uploadUrlCalls).toBe(1)
+    expect(taskCalls).toBe(2)
   })
 
   it('leaves non-CN credentials on the existing route', async () => {

@@ -41,7 +41,7 @@ import type { TraeWebAccountState, TraeWebCredits } from './status-paths.ts'
 import type { TraeCheckinClaim, TraeCheckinStatus } from './usage.ts'
 import { configuredAccountsOf, drawImagePanelsOf, TRAE_REFRESH_INTERVAL_DEFAULT_MINUTES, TRAE_REFRESH_INTERVAL_MINUTES, unwrapVolatile, unwrapVolatileDeep } from './status-paths.ts'
 import type { TraeAdapter } from './adapter.ts'
-import { isTraeAccountId, traeAccountId, TraeCredentialStore, type TraeCredential } from './auth.ts'
+import { isTraeAccountId, traeAccountId, traeAccountIdMatches, TraeCredentialStore, type TraeCredential } from './auth.ts'
 import { piAiRuntimeInfo } from './pi-ai-runtime.ts'
 import type { TraeActivityDiscount } from './promo.ts'
 import { applyImageSelection, applyUnreachableVerdict, deriveCatalog, discoveredCatalog, displayedCatalog, FALLBACK_CONTEXT_WINDOW, FALLBACK_TRAE_MODELS, fallbackModelsFor, mergeTraeModelSources, sanitizeCatalog, servedContextWindow, TraeCatalog, traeInputModalities, traeModelDisplayName, withChatCallableFunctions, type TraeModelInfo } from './catalog.ts'
@@ -102,6 +102,7 @@ export {
   traeOwnAuthPath,
   TraeCredentialStore,
   type TraeCredential,
+  type TraeUidFusionInfo,
 } from './auth.ts'
 export {
   panelOfKey,
@@ -890,6 +891,12 @@ export function apply(ctx: Context, config: Config): void {
    * `glm-5.3`) and must never be served — even from a stale saved
    * `lastCatalog` / `models` / `enabledModelIds` that still lists it.
    */
+  const discoveryGenerations = new Map<TraePanel, number>()
+  for (const panel of TRAE_PANELS) discoveryGenerations.set(panel, 0)
+  class TraeStaleDiscoveryError extends Error {
+    override name = 'TraeStaleDiscoveryError'
+    constructor(panel: TraePanel) { super(`dsh-connect-trae: discarded stale ${panel} model directory after the bound account changed`) }
+  }
   const wireState = {} as Record<TraePanel, {
     callableKeys: Set<string>
     /**
@@ -1176,14 +1183,14 @@ export function apply(ctx: Context, config: Config): void {
     // consumer gateway would never see the config_names of its own pool, and
     // the wire mapping would be absent for every one of them.
     const solo = new TraeSoloUpstreamClient({
-      credential: () => store.resolve(),
+      credential: () => store.resolveBound(),
       identity,
       ...panel === 'enterprise' ? { route: 'enterprise' as const } : {},
       agentV3: panel === 'cn',
       log: (message, detail) => ctx.logger.warn(message, detail),
     })
     const remoteCatalog = new TraeSoloRemoteCatalogClient({
-      credential: () => store.resolve(),
+      credential: () => store.resolveBound(),
       // The directory falls back to the chat-gateway base in restricted
       // networks; surface when that happened (and when the fallback is reused)
       // so "why am I on a different host" is diagnosable in the log.
@@ -1252,7 +1259,7 @@ export function apply(ctx: Context, config: Config): void {
      * upstream's own answers, and both leave anything ambiguous alone.
      */
     const officialRoster = new TraeOfficialRosterClient({
-      credential: () => store.resolve(),
+      credential: () => store.resolveBound(),
       identity,
       ...panel === 'enterprise' ? { route: 'enterprise' as const } : {},
       log: (message, detail) => ctx.logger.warn(message, detail),
@@ -1419,7 +1426,7 @@ export function apply(ctx: Context, config: Config): void {
         // every in-flight chat request sharing it) is never disturbed — the
         // same rule `traeAccountCredits` already follows.
         const selectedCredential = await store.current()
-        const bound = selectedCredential !== undefined && traeAccountId(selectedCredential) === accountId
+        const bound = selectedCredential !== undefined && traeAccountIdMatches(selectedCredential, accountId)
         const client = bound
           ? usageClient
           : (() => {
@@ -1447,7 +1454,7 @@ export function apply(ctx: Context, config: Config): void {
       },
       claimCheckinOf: async (accountId: string) => {
         const selectedCredential = await store.current()
-        const bound = selectedCredential !== undefined && traeAccountId(selectedCredential) === accountId
+        const bound = selectedCredential !== undefined && traeAccountIdMatches(selectedCredential, accountId)
         const client = bound
           ? usageClient
           : (() => {
@@ -1465,6 +1472,7 @@ export function apply(ctx: Context, config: Config): void {
         return { claim, checkin }
       },
       discoverModels: async (signal?: AbortSignal): Promise<readonly TraeModelInfo[]> => {
+        const generation = discoveryGenerations.get(panel) ?? 0
         // The Remote /models directory is the model skeleton (display id, name,
         // context, credit, reasoning). get_detail_param only supplies the real
         // llm_utils_chat config_name for models whose display id differs from
@@ -1543,6 +1551,7 @@ export function apply(ctx: Context, config: Config): void {
         // they are not callable through the function we would send, and leaving
         // their keys in place would resurrect them from a saved catalog on the
         // very next settings write.
+        if ((discoveryGenerations.get(panel) ?? 0) !== generation) throw new TraeStaleDiscoveryError(panel)
         wire.callableKeys.clear()
         for (const model of visible) {
           wire.callableKeys.add(model.id.trim().toLowerCase())
@@ -1634,6 +1643,16 @@ export function apply(ctx: Context, config: Config): void {
       wireResolver,
       identity,
       routeOf: provider => routeOfTraeProvider(provider) ?? 'solo',
+    }
+    // Every discovery path shares one queue per panel. Startup, host refreshes,
+    // manual refreshes and binding-change refreshes must not race while writing
+    // wireState/latestDiscovery for different credentials.
+    const discover = stacks[panel].discoverModels.bind(stacks[panel])
+    let discoveryQueue: Promise<void> = Promise.resolve()
+    stacks[panel].discoverModels = (signal?: AbortSignal): Promise<readonly TraeModelInfo[]> => {
+      const result = discoveryQueue.then(() => discover(signal))
+      discoveryQueue = result.then(() => undefined, () => undefined)
+      return result
     }
   }
   /**
@@ -1764,12 +1783,15 @@ export function apply(ctx: Context, config: Config): void {
   const poolMembersOf = async (panel: TraePanel): Promise<readonly TraePoolMember[]> => {
     const probes = await readTraePoolProbes(poolKeyOfPanel(panel))
     const choices = await stacks[panel].store.accounts()
+    const aliases = await stacks[panel].store.accountIdAliases()
     const members = await Promise.all(choices.map(async choice => {
       const credits = await poolCreditsOfAccount(panel, choice.id).catch((): undefined => undefined)
+      const legacyIds = [...aliases].filter(([, canonical]) => canonical === choice.id).map(([id]) => id)
+      const probe = probes[choice.id] ?? legacyIds.map(id => probes[id]).find(value => value !== undefined)
       return {
         account: { id: choice.id, accountName: choice.accountName },
         ...credits === undefined ? {} : { credits },
-        ...probes[choice.id] === undefined ? {} : { probe: probes[choice.id] },
+        ...probe === undefined ? {} : { probe },
         ...choice.tokenExpiresAtMs === undefined ? {} : { tokenExpiresAtMs: choice.tokenExpiresAtMs },
       } satisfies TraePoolMember
     }))
@@ -1794,6 +1816,13 @@ export function apply(ctx: Context, config: Config): void {
     return names
   }
 
+  /** Saved pool ids, migrated through UID-fusion aliases to current ids. */
+  const canonicalPoolMemberIdsOf = async (panel: TraePanel, stored: TraePanel = panel, ids?: readonly string[]): Promise<string[]> => {
+    const saved = ids ?? poolPreferencesOf(stored).memberAccountIds ?? []
+    const aliases = await stacks[panel].store.accountIdAliases()
+    return [...new Set(saved.map(id => aliases.get(id) ?? id))]
+  }
+
   /**
    * The accounts a batch runs on: the SAVED member list, narrowed to what this
    * machine can still reach, in the user's own order.
@@ -1803,7 +1832,7 @@ export function apply(ctx: Context, config: Config): void {
    * is already shown by the table above it.
    */
   const poolTargetsOf = async (panel: TraePanel): Promise<{ accountId: string; accountName: string }[]> => {
-    const saved = poolPreferencesOf(panel).memberAccountIds ?? []
+    const saved = await canonicalPoolMemberIdsOf(panel)
     const names = await poolMemberNamesOf(panel)
     return effectiveMembersOf(saved, new Set(Object.keys(names)))
       .map(accountId => ({ accountId, accountName: names[accountId] ?? '' }))
@@ -1836,13 +1865,16 @@ export function apply(ctx: Context, config: Config): void {
   async function localPoolMembers(panel: TraePanel): Promise<readonly TraePoolMember[]> {
     const probes = await readTraePoolProbes(poolKeyOfPanel(panel)).catch((): Record<string, TraePoolProbe> => ({}))
     const choices = await stacks[panel].store.accounts().catch(() => [])
+    const aliases = await stacks[panel].store.accountIdAliases().catch(() => new Map<string, string>())
     const cache = poolCreditCache[panel]
     return choices.map(choice => {
-      const credits = cache.get(choice.id)
+      const legacyIds = [...aliases].filter(([, canonical]) => canonical === choice.id).map(([id]) => id)
+      const credits = cache.get(choice.id) ?? legacyIds.map(id => cache.get(id)).find(value => value !== undefined)
+      const probe = probes[choice.id] ?? legacyIds.map(id => probes[id]).find(value => value !== undefined)
       return {
         account: { id: choice.id, accountName: choice.accountName },
         ...credits === undefined ? {} : { credits },
-        ...probes[choice.id] === undefined ? {} : { probe: probes[choice.id] },
+        ...probe === undefined ? {} : { probe },
         ...choice.tokenExpiresAtMs === undefined ? {} : { tokenExpiresAtMs: choice.tokenExpiresAtMs },
       } satisfies TraePoolMember
     })
@@ -1859,7 +1891,7 @@ export function apply(ctx: Context, config: Config): void {
     tried: readonly string[] = [],
   ): Promise<readonly TraePoolMember[]> {
     const members = await localPoolMembers(panel)
-    const saved = poolPreferencesOf(panel).memberAccountIds ?? []
+    const saved = await canonicalPoolMemberIdsOf(panel)
     return billableMembers(members, saved, tried)
   }
 
@@ -2080,8 +2112,9 @@ export function apply(ctx: Context, config: Config): void {
     return {
       preferences: stored => poolPreferencesOf(stored),
       members: stored => poolMembersOf(stored),
+      canonicalAccountIds: (stored, ids) => canonicalPoolMemberIdsOf(panel, stored, ids),
       effectiveMemberAccountIds: async stored => {
-        const saved = poolPreferencesOf(stored).memberAccountIds ?? []
+        const saved = await canonicalPoolMemberIdsOf(panel, stored)
         return effectiveMembersOf(saved, new Set((await poolMembersOf(stored)).map(member => member.account.id)))
       },
       memberNames: async stored => {
@@ -2207,6 +2240,7 @@ export function apply(ctx: Context, config: Config): void {
     pool: {
       preferences: panel => poolPreferencesOf(panel),
       members: panel => poolMembersOf(panel),
+      canonicalAccountIds: (panel, ids) => canonicalPoolMemberIdsOf(panel, panel, ids),
       // Issue #77: the first-paint source. Same roster, without the per-account
       // balance read — a member whose credits were never measured simply carries
       // none, which the card renders as `—` and the next full document corrects.
@@ -2218,7 +2252,7 @@ export function apply(ctx: Context, config: Config): void {
         return names
       },
       effectiveMemberAccountIds: async panel => {
-        const saved = poolPreferencesOf(panel).memberAccountIds ?? []
+        const saved = await canonicalPoolMemberIdsOf(panel)
         return effectiveMembersOf(saved, new Set((await poolMembersOf(panel)).map(member => member.account.id)))
       },
       memberNames: panel => poolMemberNamesOf(panel),
@@ -2418,8 +2452,8 @@ export function apply(ctx: Context, config: Config): void {
     if (id === undefined) return
     try {
       for (const region of REGION_KEYS) {
-        const accounts = await stacks[region].store.accounts()
-        if (accounts.some(account => account.id === id)) {
+        const aliases = await stacks[region].store.accountIdAliases()
+        if (aliases.has(id)) {
           legacyAccountRegion = region
           applySelection(current())
           return
@@ -2556,14 +2590,87 @@ export function apply(ctx: Context, config: Config): void {
     })
   })
 
+  let stopped = false
+  const bindingSignatures = new Map<TraePanel, string>()
+  const rediscoverTimers = new Map<TraePanel, ReturnType<typeof setTimeout>>()
+  const rediscoverPending = new Set<TraePanel>()
+  const rediscoverInflight = new Set<TraePanel>()
+  const bindingSignatureOf = (value: Config, panel: TraePanel): string => JSON.stringify([
+    unwrapVolatile(value.authFile),
+    unwrapVolatile(value.edition),
+    effectiveAccountFor(panel, value),
+  ])
+  for (const panel of TRAE_PANELS) bindingSignatures.set(panel, bindingSignatureOf(current(), panel))
+  const schedulePanelDiscovery = (panel: TraePanel): void => {
+    rediscoverPending.add(panel)
+    if (rediscoverTimers.has(panel)) return
+    const timer = setTimeout(() => {
+      rediscoverTimers.delete(panel)
+      if (stopped) return
+      rediscoverPending.delete(panel)
+      if (rediscoverInflight.has(panel)) {
+        schedulePanelDiscovery(panel)
+        return
+      }
+      rediscoverInflight.add(panel)
+      void (async () => {
+        try {
+          const models = await stacks[panel].discoverModels()
+          if (stopped) return
+          stacks[panel].catalog.set(derive(current(), models, panel))
+          stacks[panel].invalidateAdapter()
+        } catch (error: unknown) {
+          if (!stopped) ctx.logger.warn(`dsh-connect-trae: model directory refresh after account binding change failed`, error)
+        } finally {
+          rediscoverInflight.delete(panel)
+          if (rediscoverPending.has(panel)) schedulePanelDiscovery(panel)
+        }
+      })()
+    }, 250)
+    rediscoverTimers.set(panel, timer)
+  }
+  const credentialSignatures = new Map<TraePanel, string>()
+  const reconcileCredentialChanges = async (): Promise<void> => {
+    for (const panel of TRAE_PANELS) {
+      if (stopped || !regionEnabled(current(), panel)) continue
+      try {
+        const credential = await stacks[panel].store.boundCredential()
+        const signature = credential === undefined ? 'signed-out' : JSON.stringify([
+          traeAccountId(credential), credential.expiresAtMs, credential.refreshExpiresAtMs, credential.source,
+          credential.uidFusionInfo,
+        ])
+        const previous = credentialSignatures.get(panel)
+        credentialSignatures.set(panel, signature)
+        if (previous !== undefined && previous !== signature) {
+          discoveryGenerations.set(panel, (discoveryGenerations.get(panel) ?? 0) + 1)
+          schedulePanelDiscovery(panel)
+        }
+      } catch {
+        // A transient read failure is not evidence that the account changed.
+      }
+    }
+  }
+  const credentialReconcileTimer = setInterval(() => { void reconcileCredentialChanges() }, 5 * 60_000)
+  void reconcileCredentialChanges()
+
   // 0.1.7 hands volatile values back as live references and announces each
   // write on this event, so the selections are re-read after one — the live
   // references resolve to the updated document, which is how `current()` picks
   // a card write up without a `setSource` hook (there is none on 0.1.7).
   ;(ctx as unknown as { on(name: string, listener: () => void): unknown })
     .on('loader/volatile-update', () => {
-      applySelection(current())
-      syncTraeDrawImageTool(current())
+      const value = current()
+      applySelection(value)
+      syncTraeDrawImageTool(value)
+      for (const panel of TRAE_PANELS) {
+        const signature = bindingSignatureOf(value, panel)
+        const previous = bindingSignatures.get(panel)
+        bindingSignatures.set(panel, signature)
+        if (previous !== undefined && previous !== signature && regionEnabled(value, panel)) {
+          discoveryGenerations.set(panel, (discoveryGenerations.get(panel) ?? 0) + 1)
+          schedulePanelDiscovery(panel)
+        }
+      }
     })
 
   const automaticCheckin = createAutoCheckin({
@@ -2582,9 +2689,12 @@ export function apply(ctx: Context, config: Config): void {
     return () => { clearInterval(timer); automaticCheckin.stop() }
   })
 
-  let stopped = false
   ctx.effect(() => () => {
     stopped = true
+    clearInterval(credentialReconcileTimer)
+    for (const timer of rediscoverTimers.values()) clearTimeout(timer)
+    rediscoverTimers.clear()
+    rediscoverPending.clear()
     for (const panel of TRAE_PANELS) void stacks[panel].shim.close()
   })
 

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isEnterpriseAccount, normalizeTraeCredential, traeAccountId, TraeCredentialStore } from '../src/auth.ts'
+import { isEnterpriseAccount, normalizeTraeCredential, traeAccountId, traeAccountIdMatches, TraeCredentialStore } from '../src/auth.ts'
 import type { TraeStorageCandidate } from '../src/paths.ts'
 import { TRAE_AUTH_STORAGE_KEY } from '../src/decrypt.ts'
 
@@ -13,6 +13,13 @@ function storage(token: string, expiresAt: number, refreshExpiresAt = Date.now()
   return JSON.stringify({ [TRAE_AUTH_STORAGE_KEY]: JSON.stringify({
     token, refreshToken: 'rt', userId, account: { username: userId }, host: 'https://api.trae.cn', expiredAt: new Date(expiresAt).toISOString(), refreshExpiredAt: new Date(refreshExpiresAt).toISOString(),
   }) })
+}
+
+function fusedStorage(token: string, expiresAt: number, userId: string, uidFusionInfo: Record<string, unknown>): string {
+  const document = JSON.parse(storage(token, expiresAt, undefined, userId)) as Record<string, string>
+  const auth = JSON.parse(document[TRAE_AUTH_STORAGE_KEY]!) as Record<string, unknown>
+  document[TRAE_AUTH_STORAGE_KEY] = JSON.stringify({ ...auth, uidFusionInfo })
+  return JSON.stringify(document)
 }
 
 /** An international install's storage document: SG host plus the userRegion claim. */
@@ -34,6 +41,16 @@ describe('Trae credential normalization', () => {
       accessToken: 'at', accountName: 'demo-user', edition: 'cn', source: 'desktop', expiresAtMs: Date.parse('2030-01-01T00:00:00.000Z'),
     })
     expect(normalizeTraeCredential({}, 'cn', 'desktop')).toBeUndefined()
+  })
+
+  it('preserves uidFusionInfo and canonicalises fused old/new user ids', () => {
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    const oldLogin = normalizeTraeCredential({
+      token: 'demo-token', userId: 'demo-old-user', expiredAt: Date.now() + 60_000, uidFusionInfo,
+    }, 'cn', 'desktop')
+    expect(oldLogin?.uidFusionInfo).toEqual(uidFusionInfo)
+    expect(traeAccountId(oldLogin!)).toBe(traeAccountId({ edition: 'cn', userId: 'demo-new-user' }))
+    expect(traeAccountIdMatches({ edition: 'cn', userId: 'demo-new-user', uidFusionInfo }, traeAccountId({ edition: 'cn', userId: 'demo-old-user' }))).toBe(true)
   })
 })
 
@@ -85,6 +102,100 @@ describe('TraeCredentialStore', () => {
     await expect(store.current()).resolves.toMatchObject({ accessToken: 'refreshed-own', source: 'dsh' })
     // ...and the account is still discoverable exactly once.
     await expect(store.accounts()).resolves.toHaveLength(1)
+  })
+
+  it('merges UID-fused logins and honours a binding saved under the new uid', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json')
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(file, fusedStorage('fresh-desktop', Date.now() + 3_600_000, 'demo-old-user', uidFusionInfo))
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [
+      { accessToken: 'expired-old', userId: 'demo-old-user', host: 'https://api.trae.cn', expiresAtMs: Date.now() - 86_400_000, edition: 'cn', source: 'dsh' },
+      { accessToken: 'expired-new', userId: 'demo-new-user', host: 'https://api.trae.cn', expiresAtMs: Date.now() - 86_400_000, edition: 'cn', source: 'dsh' },
+    ] }))
+    const binding = traeAccountId({ edition: 'cn', userId: 'demo-new-user' })
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', accountId: binding, ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'fresh-desktop', userId: 'demo-old-user' })
+    const accounts = await store.accounts()
+    expect(accounts).toHaveLength(1)
+    expect(accounts[0]).toMatchObject({ id: binding, selected: true })
+    const persisted = JSON.parse(await readFile(own, 'utf8')) as { credentials: Array<{ userId: string; uidFusionInfo?: unknown }> }
+    expect(persisted.credentials.find(item => item.userId === 'demo-old-user')?.uidFusionInfo).toEqual(uidFusionInfo)
+  })
+
+  it('still honours a legacy binding saved under the pre-fusion old uid', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json')
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(file, fusedStorage('fresh-desktop', Date.now() + 3_600_000, 'demo-old-user', uidFusionInfo))
+    const legacyBinding = traeAccountId({ edition: 'cn', userId: 'demo-old-user' })
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', accountId: legacyBinding, ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'fresh-desktop' })
+    await expect(store.credentialOf(legacyBinding)).resolves.toMatchObject({ accessToken: 'fresh-desktop' })
+    const accounts = await store.accounts()
+    expect(accounts).toHaveLength(1)
+    expect(accounts[0]?.selected).toBe(true)
+    expect(accounts[0]?.id).toBe(traeAccountId({ edition: 'cn', userId: 'demo-new-user' }))
+  })
+
+  it('prefers fresh desktop fusion metadata over a stale conflicting own copy', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json')
+    const freshFusion = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(file, fusedStorage('fresh-desktop', Date.now() + 3_600_000, 'demo-old-user', freshFusion))
+    await writeFile(own,(JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'stale-own', userId: 'demo-stale-new', host: 'https://api.trae.cn', expiresAtMs: Date.now() + 7_200_000,
+      edition: 'cn', source: 'dsh', uidFusionInfo: { businessUid: 'demo-stale-new', oldUid: 'demo-old-user', newUid: 'demo-stale-new', businessStatus: 3 },
+    }] })))
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.current()).resolves.toMatchObject({ accessToken: 'stale-own', uidFusionInfo: freshFusion })
+    await store.accounts()
+    const persisted = JSON.parse(await readFile(own, 'utf8')) as { credentials: Array<{ uidFusionInfo?: unknown }> }
+    expect(persisted.credentials[0]?.uidFusionInfo).toEqual(freshFusion)
+  })
+
+  it('keeps a fresher new-uid CLI copy when an older fused desktop copy appears first', async () => {
+    const dir = await temp(); const desktop = join(dir, 'desktop.json'); const cli = join(dir, 'trae-jwt-token')
+    const fusion = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(desktop, fusedStorage('stale-desktop', Date.now() - 86_400_000, 'demo-old-user', fusion))
+    await writeFile(cli, cliJwtContent('demo-new-user', Math.floor((Date.now() + 3_600_000) / 1000)))
+    const store = new TraeCredentialStore({ ownPath: join(dir, 'own'), refresh: async () => { throw new Error('unused') } })
+    store.candidates = () => [{ edition: 'cn', path: desktop, source: 'desktop' }, { edition: 'cn', path: cli, source: 'cli' }]
+    await expect(store.current()).resolves.toMatchObject({ accessToken: expect.stringContaining('.'), userId: 'demo-new-user', source: 'cli', uidFusionInfo: fusion })
+    await expect(store.accounts()).resolves.toHaveLength(1)
+  })
+
+  it('finds an own copy by its fused canonical id after the desktop login is gone', async () => {
+    const dir = await temp(); const own = join(dir, 'own.json')
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'own-old', userId: 'demo-old-user', host: 'https://api.trae.cn', expiresAtMs: Date.now() + 3_600_000,
+      edition: 'cn', source: 'dsh', uidFusionInfo,
+    }] }))
+    const store = new TraeCredentialStore({ storagePath: join(dir, 'missing.json'), edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.copyOf(traeAccountId({ edition: 'cn', userId: 'demo-new-user' }))).resolves.toMatchObject({ accessToken: 'own-old' })
+  })
+
+  it('exports the freshest copy when fused old and new entries coexist', async () => {
+    const dir = await temp(); const own = join(dir, 'own.json')
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [
+      { accessToken: 'expired-old', userId: 'demo-old-user', host: 'https://api.trae.cn', expiresAtMs: Date.now() - 60_000, edition: 'cn', source: 'dsh', uidFusionInfo },
+      { accessToken: 'fresh-new', userId: 'demo-new-user', host: 'https://api.trae.cn', expiresAtMs: Date.now() + 3_600_000, edition: 'cn', source: 'dsh', uidFusionInfo },
+    ] }))
+    const store = new TraeCredentialStore({ storagePath: join(dir, 'missing.json'), edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.copyOf(traeAccountId({ edition: 'cn', userId: 'demo-new-user' }))).resolves.toMatchObject({ accessToken: 'fresh-new' })
+  })
+
+  it('deletes both fused copies when only the own copy carries fusion metadata', async () => {
+    const dir = await temp(); const desktop = join(dir, 'storage.json'); const own = join(dir, 'own.json')
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(desktop, storage('desktop-old', Date.now() + 3_600_000, undefined, 'demo-old-user'))
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'own-old', userId: 'demo-old-user', host: 'https://api.trae.cn', expiresAtMs: Date.now() - 60_000,
+      edition: 'cn', source: 'dsh', uidFusionInfo,
+    }] }))
+    const store = new TraeCredentialStore({ storagePath: desktop, edition: 'cn', ownPath: own, runningApps: async () => new Set(), refresh: async () => { throw new Error('unused') } })
+    await expect(store.deleteAccount(traeAccountId({ edition: 'cn', userId: 'demo-new-user' }))).resolves.toMatchObject({ deleted: true, stillSignedIn: false, signedOutApps: ['cn'] })
+    expect(await readFile(desktop, 'utf8')).not.toContain('desktop-old')
+    expect(await readFile(own, 'utf8')).not.toContain('own-old')
   })
 
   it('still keeps the desktop copy when IT is the fresher one', async () => {
@@ -150,6 +261,20 @@ describe('TraeCredentialStore', () => {
     store.selectAccount(accounts[1]!.id)
     await expect(store.resolve()).resolves.toMatchObject({ userId: 'solo-user', accessToken: 'solo-token' })
     expect((await store.accounts())[1]?.selected).toBe(true)
+  })
+
+  it('keeps boundCredential independent from request-level pool rotation', async () => {
+    const dir = await temp()
+    const cn = join(dir, 'cn.json'); const solo = join(dir, 'solo.json')
+    await writeFile(cn, storage('cn-token', Date.now() + 3_600_000, undefined, 'cn-user'))
+    await writeFile(solo, storage('solo-token', Date.now() + 3_600_000, undefined, 'solo-user'))
+    const store = new TraeCredentialStore({ ownPath: join(dir, 'own'), refresh: async c => ({ accessToken: c.accessToken, expiresAtMs: c.expiresAtMs }) })
+    store.candidates = () => [{ edition: 'cn', path: cn, source: 'desktop' }, { edition: 'solo', path: solo, source: 'desktop' }]
+    const accounts = await store.accounts()
+    store.selectAccount(accounts[0]!.id)
+    store.setRotatedAccount(accounts[1]!.id)
+    await expect(store.boundCredential()).resolves.toMatchObject({ userId: 'cn-user' })
+    await expect(store.current()).resolves.toMatchObject({ userId: 'solo-user' })
   })
 
   it('defaults to the first discovered account, never credit-seeking, when none is selected', async () => {

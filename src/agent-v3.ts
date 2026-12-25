@@ -13,9 +13,8 @@
  *    back to the older `output` / `token_usage` / `done` / `error` SSE that
  *    TraeSoloBridge already consumes.
  *
- * It deliberately does not upload current-turn images yet. A request carrying
- * one returns an explicit unsupported/501 error instead of silently dropping
- * the image or falling back to the rejected legacy CN route.
+ * Current-turn images use the official IDE resource upload pipeline; historical
+ * images stay text-only so older turns are not re-uploaded.
  * The historical-image placeholder is the same one the reference transport
  * uses: earlier turns are text-only.
  *
@@ -28,7 +27,7 @@
 import { execFileSync } from 'node:child_process'
 import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import { cpus } from 'node:os'
-import type { TraeCredential } from './auth.ts'
+import { traeAccountId, type TraeCredential } from './auth.ts'
 import type { TraeIdentity } from './identity.ts'
 import { buildTraeHeaders, traeEndpoint, TRAE_CN_AGENT_TASK_PATH } from './protocol.ts'
 import { normalizeTraeToolSchema } from './raw-chat.ts'
@@ -36,6 +35,8 @@ import { regionOfCredential } from './region.ts'
 import type { TraeChatResult, TraeUpstreamErrorKind } from './upstream.ts'
 
 const TRAE_AGENT_V3_ORIGIN = 'https://api5-normal.mchost.guru'
+const TRAE_AGENT_V3_UPLOAD_URL_PATH = '/api/ide/v1/get_resource_upload_url'
+const TRAE_AGENT_V3_UPLOAD_COMMIT_PATH = '/api/ide/v1/commit_resource_upload_result'
 /**
  * Protocol constant published in the agent-v3 reference implementation, not a
  * user credential. Keep an environment override because the official client
@@ -51,11 +52,27 @@ const SYSTEM_ROLES = new Set(['system', 'developer'])
 const TEXT_PART_TYPES = new Set(['text', 'input_text', 'output_text'])
 const IMAGE_PART_TYPES = new Set(['image_url', 'image', 'input_image'])
 
-export class AgentV3UnsupportedImageError extends Error {
-  override name = 'AgentV3UnsupportedImageError'
-  constructor() {
-    super('CN agent-v3 image upload is not supported yet; remove the image or use the enterprise/international provider')
+export class AgentV3ImageError extends Error {
+  override name = 'AgentV3ImageError'
+  constructor(message: string, readonly status = 502, readonly kind?: TraeUpstreamErrorKind) {
+    super(message)
   }
+}
+
+interface AgentV3ImageSource {
+  bytes?: Uint8Array
+  mime: string
+}
+
+const agentV3ImageCache = new Map<string, string>()
+const AGENT_V3_IMAGE_CACHE_MAX = 2048
+const AGENT_V3_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+const AGENT_V3_IMAGES_MAX_BYTES = 20 * 1024 * 1024
+const IMAGE_MIME_EXT: Readonly<Record<string, string>> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
 }
 
 interface AgentV3ToolSpec {
@@ -85,6 +102,10 @@ export interface AgentV3ToolInfo {
 interface AgentV3Flattened {
   prompt: string
   systemPrompt: string
+}
+
+interface AgentV3RenderContext {
+  currentImageIndex: number
 }
 
 interface AgentV3ToolSlot {
@@ -214,13 +235,204 @@ function imageUrlOfPart(part: unknown): string | undefined {
   return undefined
 }
 
-/** Render one message's content; a current-turn image throws for fallback. */
-function renderContent(content: unknown, current: boolean): string {
+function imageSourceOf(url: string): AgentV3ImageSource {
+  const data = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/iu.exec(url)
+  if (data !== null) {
+    const mime = data[1]!.toLowerCase()
+    if (data[2]!.length > Math.ceil(AGENT_V3_IMAGE_MAX_BYTES / 3) * 4) {
+      throw new AgentV3ImageError('image exceeds the 8 MiB per-image limit', 413)
+    }
+    const bytes = Buffer.from(data[2]!, 'base64')
+    if (bytes.length === 0) throw new AgentV3ImageError('image data is empty', 400)
+    if (bytes.length > AGENT_V3_IMAGE_MAX_BYTES) throw new AgentV3ImageError('image exceeds the 8 MiB per-image limit', 413)
+    if (sniffImageMime(bytes) !== mime) throw new AgentV3ImageError('image MIME type does not match its bytes', 400)
+    return { bytes, mime }
+  }
+  throw new AgentV3ImageError('unsupported image reference; expected a base64 data URL', 400)
+}
+
+function sniffImageMime(bytes: Uint8Array): string | undefined {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png'
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (bytes.length >= 12 && Buffer.from(bytes.subarray(8, 12)).toString('ascii') === 'WEBP') return 'image/webp'
+  if (bytes.length >= 6 && Buffer.from(bytes.subarray(0, 6)).toString('ascii') === 'GIF8') return 'image/gif'
+  return undefined
+}
+
+/** Only the trailing consecutive user-message segment belongs to this turn. */
+function currentTurnImages(messages: readonly unknown[]): AgentV3ImageSource[] {
+  let turnStart = messages.length
+  const last = asRecord(messages[messages.length - 1])
+  if (last !== undefined && asString(last['role']).trim().toLowerCase() === 'user') {
+    turnStart = messages.length - 1
+    while (turnStart > 0) {
+      const previous = asRecord(messages[turnStart - 1])
+      if (previous !== undefined && asString(previous['role']).trim().toLowerCase() === 'user') turnStart -= 1
+      else break
+    }
+  }
+  const images: AgentV3ImageSource[] = []
+  let totalBytes = 0
+  for (let index = turnStart; index < messages.length; index += 1) {
+    const message = asRecord(messages[index])
+    if (message === undefined || asString(message['role']).trim().toLowerCase() !== 'user') continue
+    for (const part of contentPartsOf(message['content'])) {
+      const url = imageUrlOfPart(part)
+      if (url !== undefined) {
+        const image = imageSourceOf(url)
+        totalBytes += image.bytes?.length ?? 0
+        if (totalBytes > AGENT_V3_IMAGES_MAX_BYTES) throw new AgentV3ImageError('images exceed the 20 MiB request limit', 413)
+        images.push(image)
+      }
+    }
+  }
+  return images
+}
+
+export function crc32Hex(bytes: Uint8Array): string {
+  let crc = 0xffffffff
+  for (const byte of bytes) {
+    crc ^= byte
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
+  }
+  return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0')
+}
+
+function imageHttpError(prefix: string, status: number, detail: string): AgentV3ImageError {
+  if (status === 401) return new AgentV3ImageError(`${prefix}: HTTP ${status} ${detail}`, 401, 'authentication')
+  if (status === 403) return new AgentV3ImageError(`${prefix}: HTTP ${status} ${detail}`, 403, 'client')
+  if (status === 429) return new AgentV3ImageError(`${prefix}: HTTP ${status} ${detail}`, 429, 'soft_rate')
+  if (status >= 500) return new AgentV3ImageError(`${prefix}: HTTP ${status} ${detail}`, status, 'server')
+  return new AgentV3ImageError(`${prefix}: HTTP ${status} ${detail}`, 400, 'client')
+}
+
+function unwrapUploadEnvelope(value: unknown): Record<string, unknown> {
+  let current = value
+  for (const key of ['Result', 'result', 'data', 'Data']) {
+    const record = asRecord(current)
+    const inner = record?.[key]
+    if (asRecord(inner) !== undefined) current = inner
+  }
+  return asRecord(current) ?? {}
+}
+
+function firstUploadHost(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const host = firstUploadHost(entry)
+      if (host !== '') return host
+    }
+  }
+  const record = asRecord(value)
+  if (record !== undefined) {
+    for (const key of ['host', 'url', 'upload_host', 'domain']) {
+      const host = asString(record[key]).trim()
+      if (host !== '') return host
+    }
+  }
+  return ''
+}
+
+function overrideResourceId(value: unknown): string {
+  const record = asRecord(value)
+  if (record !== undefined) {
+    for (const key of ['override_resource_id', 'overrideResourceId']) {
+      const id = asString(record[key]).trim()
+      if (id !== '') return id
+    }
+    for (const entry of Object.values(record)) {
+      const id = overrideResourceId(entry)
+      if (id !== '') return id
+    }
+  } else if (Array.isArray(value)) {
+    for (const entry of value) {
+      const id = overrideResourceId(entry)
+      if (id !== '') return id
+    }
+  }
+  return ''
+}
+
+async function uploadAgentV3Image(
+  client: TraeAgentV3Client,
+  credential: TraeCredential,
+  identity: TraeIdentity,
+  image: AgentV3ImageSource,
+  signal?: AbortSignal,
+): Promise<string> {
+  const bytes = image.bytes
+  const mime = image.mime
+  if (bytes === undefined || bytes.length === 0) throw new AgentV3ImageError('image data is empty', 400)
+  if (IMAGE_MIME_EXT[mime] === undefined) throw new AgentV3ImageError(`unsupported image MIME type: ${mime}`, 400)
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  const cacheKey = `${traeAccountId(credential)}\0${digest}`
+  const cached = agentV3ImageCache.get(cacheKey)
+  if (cached !== undefined) {
+    agentV3ImageCache.delete(cacheKey)
+    agentV3ImageCache.set(cacheKey, cached)
+    return cached
+  }
+
+  const headers = { ...buildTraeHeaders(credential, identity, { route: 'solo', profile: 'model-detail' }), Accept: 'application/json' }
+  const filename = `${randomUUID()}.${IMAGE_MIME_EXT[mime]}`
+  const metaResponse = await client.fetchImpl(traeEndpoint(TRAE_AGENT_V3_ORIGIN, TRAE_AGENT_V3_UPLOAD_URL_PATH), {
+    method: 'POST', headers, body: JSON.stringify({ targets: [filename], biz_type: 'image' }), signal: signal ?? AbortSignal.timeout(60_000),
+  })
+  if (!metaResponse.ok) throw imageHttpError('image upload URL request failed', metaResponse.status, (await metaResponse.text()).slice(0, 300))
+  const info = unwrapUploadEnvelope(await metaResponse.json())
+  const stores = Array.isArray(info['store_infos']) ? info['store_infos'] : []
+  const store = asRecord(stores[0]) ?? {}
+  const storeUri = asString(store['store_uri'] ?? store['storeUri']).trim()
+  const auth = asString(store['auth'] ?? store['Authorization']).trim()
+  const sessionKey = asString(info['session_key'] ?? info['sessionKey']).trim()
+  const override = asString(store['override_resource_id'] ?? store['overrideResourceId']).trim() || overrideResourceId(info)
+  if (storeUri === '') throw new AgentV3ImageError('image upload URL response has no store_uri')
+  let putUrl = storeUri
+  if (!/^https?:\/\//iu.test(putUrl)) {
+    const host = firstUploadHost(info['upload_hosts'] ?? info['uploadHosts'])
+    if (host === '') throw new AgentV3ImageError('image upload URL response has no upload_hosts')
+    const base = host.includes('://') ? host : `https://${host}`
+    putUrl = `${base.replace(/\/+$/, '')}/${storeUri.replace(/^\/+/, '')}`
+  }
+  const putResponse = await client.fetchImpl(putUrl, {
+    method: 'PUT',
+    headers: { Authorization: auth, 'Content-CRC32': crc32Hex(bytes), 'Content-Type': mime },
+    body: Uint8Array.from(bytes).buffer,
+    signal: signal ?? AbortSignal.timeout(60_000),
+  })
+  if (!putResponse.ok) throw imageHttpError('image upload failed', putResponse.status, (await putResponse.text()).slice(0, 300))
+  await putResponse.arrayBuffer()
+  let imageId = override || storeUri
+  try {
+    const commit = await client.fetchImpl(traeEndpoint(TRAE_AGENT_V3_ORIGIN, TRAE_AGENT_V3_UPLOAD_COMMIT_PATH), {
+      method: 'POST', headers, body: JSON.stringify({ oids: [storeUri], success_oids: [storeUri], session_key: sessionKey, biz_type: 'image' }),
+      signal: signal ?? AbortSignal.timeout(60_000),
+    })
+    if (commit.ok) imageId = overrideResourceId(await commit.json()) || imageId
+  } catch {
+    // Commit is advisory; a successful PUT already produced a usable image id.
+  }
+  if (agentV3ImageCache.has(cacheKey)) agentV3ImageCache.delete(cacheKey)
+  if (agentV3ImageCache.size >= AGENT_V3_IMAGE_CACHE_MAX) {
+    const oldest = agentV3ImageCache.keys().next().value
+    if (oldest !== undefined) agentV3ImageCache.delete(oldest)
+  }
+  agentV3ImageCache.set(cacheKey, imageId)
+  return imageId
+}
+
+/** Render text and image placeholders; current image ids travel separately. */
+function renderContent(content: unknown, current: boolean, context: AgentV3RenderContext): string {
   const pieces: string[] = []
   for (const part of contentPartsOf(content)) {
     if (imageUrlOfPart(part) !== undefined) {
-      if (current) throw new AgentV3UnsupportedImageError()
-      pieces.push(HISTORICAL_IMAGE_PLACEHOLDER)
+      if (current) {
+        context.currentImageIndex += 1
+        pieces.push(`[Image #${context.currentImageIndex}]`)
+      } else {
+        pieces.push(HISTORICAL_IMAGE_PLACEHOLDER)
+      }
       continue
     }
     const text = textOfPart(part)
@@ -249,7 +461,7 @@ function callNameMapOf(messages: readonly unknown[]): Map<string, string> {
 }
 
 /** The pre-agent-v3 flattening, kept for ordinary user turns. */
-function flattenMessages(messages: readonly unknown[]): AgentV3Flattened {
+function flattenMessages(messages: readonly unknown[], context: AgentV3RenderContext): AgentV3Flattened {
   let turnStart = messages.length
   const last = asRecord(messages[messages.length - 1])
   if (last !== undefined && asString(last['role']).trim().toLowerCase() === 'user') {
@@ -271,15 +483,15 @@ function flattenMessages(messages: readonly unknown[]): AgentV3Flattened {
     if (message === undefined) continue
     const role = asString(message['role']).trim().toLowerCase()
     if (SYSTEM_ROLES.has(role)) {
-      const text = renderContent(message['content'], false)
+      const text = renderContent(message['content'], false, context)
       if (text !== '') systemTexts.push(text)
       continue
     }
     sawNonSystem = true
     if (role === 'user') {
-      blocks.push('User: ' + renderContent(message['content'], index >= turnStart))
+      blocks.push('User: ' + renderContent(message['content'], index >= turnStart, context))
     } else if (role === 'assistant') {
-      const text = renderContent(message['content'], false)
+      const text = renderContent(message['content'], false, context)
       let block = 'Assistant: ' + text
       if (text === '' && message['tool_calls'] === undefined && message['function_call'] === undefined) block = 'Assistant:'
       const calls: unknown[] = []
@@ -299,12 +511,12 @@ function flattenMessages(messages: readonly unknown[]): AgentV3Flattened {
       }
       blocks.push(block)
     } else if (role === 'tool' || role === 'function') {
-      const text = renderContent(message['content'], false)
+      const text = renderContent(message['content'], false, context)
       const id = asString(message['tool_call_id'] ?? message['call_id'])
       const name = asString(message['name'] ?? callNames.get(id)).trim()
       blocks.push(`Tool result (call_id=${id}${name === '' ? '' : `, name=${name}`}):\n${text}`)
     } else {
-      blocks.push(`${role || 'user'}: ${renderContent(message['content'], false)}`)
+      blocks.push(`${role || 'user'}: ${renderContent(message['content'], false, context)}`)
     }
   }
 
@@ -318,6 +530,7 @@ function flattenMessages(messages: readonly unknown[]): AgentV3Flattened {
  * instruction is what made `deepseek-v4.1-flash` stop replaying the call.
  */
 function flattenMessagesForAgentV3(messages: readonly unknown[]): AgentV3Flattened {
+  const context: AgentV3RenderContext = { currentImageIndex: 0 }
   const systemTexts: string[] = []
   const turns: Record<string, unknown>[] = []
   for (const raw of messages) {
@@ -325,7 +538,7 @@ function flattenMessagesForAgentV3(messages: readonly unknown[]): AgentV3Flatten
     if (message === undefined) continue
     const role = asString(message['role']).trim().toLowerCase()
     if (SYSTEM_ROLES.has(role)) {
-      const text = renderContent(message['content'], false)
+      const text = renderContent(message['content'], false, context)
       if (text !== '') systemTexts.push(text)
     } else {
       turns.push(message)
@@ -340,12 +553,12 @@ function flattenMessagesForAgentV3(messages: readonly unknown[]): AgentV3Flatten
   // DSH puts runtime context and system reminders into additional user
   // messages. Pointing the model at the "latest user message" can therefore
   // point at a reminder; ordinary user turns keep the simpler flattening.
-  if (lastRole === 'user') return flattenMessages(messages)
+  if (lastRole === 'user') return flattenMessages(messages, context)
 
   const formatted: string[] = []
   for (const message of turns) {
     const role = roleOf(message)
-    const text = renderContent(message['content'], false)
+    const text = renderContent(message['content'], false, context)
     if (role === 'assistant') {
       const parts: string[] = []
       if (text !== '') parts.push('Assistant: ' + text)
@@ -609,6 +822,7 @@ export function buildAgentV3TaskBody(
   credential: TraeCredential,
   identity: TraeIdentity,
   toolInfo: AgentV3ToolInfo = toolSpecsOf(payload),
+  imageIds: readonly string[] = [],
 ): Record<string, unknown> {
   const messages = payload['messages']
   if (!Array.isArray(messages) || messages.length === 0) throw new Error('messages must be a non-empty array')
@@ -618,7 +832,10 @@ export function buildAgentV3TaskBody(
   if (uid === '') throw new Error('Trae credential has no userId')
   if (deviceId === '') throw new Error('Trae identity has no deviceId')
 
-  const query = JSON.stringify([{ type: 'text', data: { content: prompt } }])
+  const query = JSON.stringify([
+    { type: 'text', data: { content: prompt } },
+    ...imageIds.map(imageId => ({ type: 'image', data: { image_id: imageId } })),
+  ])
   const variables = renderVariables(uid, deviceId, modelKey, prompt, systemPrompt, identity)
   const rawRules = systemPrompt === ''
     ? []
@@ -649,7 +866,10 @@ export function buildAgentV3TaskBody(
     query,
     user_input: {
       id: randomBytes(12).toString('hex'),
-      messages: [{ type: 'text', text_content: prompt }],
+      messages: [
+        { type: 'text', text_content: prompt },
+        ...imageIds.map(imageId => ({ type: 'image', image_id: imageId })),
+      ],
       query,
     },
     history_id_list: [],
@@ -1145,8 +1365,7 @@ export function translateAgentV3Response(response: Response, allowedNames: Reado
 
 /**
  * Run one agent-v3 chat turn. Returning `undefined` tells the caller to keep
- * the existing llm_utils_chat path: non-CN/enterprise credentials and
- * current-turn image requests take that fallback.
+ * the existing llm_utils_chat path for non-CN/enterprise credentials.
  */
 export async function runTraeAgentV3Chat(
   client: TraeAgentV3Client,
@@ -1196,10 +1415,21 @@ export async function runTraeAgentV3Chat(
   const toolInfo = toolSpecsOf(payload)
   let body: Record<string, unknown>
   try {
-    body = buildAgentV3TaskBody(payload, requested, credential, identity, toolInfo)
+    const imageIds: string[] = []
+    if (Array.isArray(payload['messages'])) {
+      for (const image of currentTurnImages(payload['messages'])) {
+        try {
+          imageIds.push(await uploadAgentV3Image(client, credential, identity, image, signal))
+        } catch (error) {
+          if (error instanceof AgentV3ImageError) throw error
+          throw new AgentV3ImageError(`image upload failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    }
+    body = buildAgentV3TaskBody(payload, requested, credential, identity, toolInfo, imageIds)
   } catch (error) {
-    if (error instanceof AgentV3UnsupportedImageError) {
-      return { ok: false, status: 501, kind: 'unsupported', message: error.message }
+    if (error instanceof AgentV3ImageError) {
+      return { ok: false, status: error.status, kind: error.kind ?? (error.status >= 500 ? 'server' : 'client'), message: error.message }
     }
     return {
       ok: false,

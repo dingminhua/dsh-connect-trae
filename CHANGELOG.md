@@ -1,5 +1,35 @@
 # Changelog
 
+## 4.20.1 (2026-12-25)
+
+### Fixes
+
+#### CN UID 融合后不再绑定到过期账号副本（issue #148）
+
+Trae CN 的 `uidFusionInfo` 把旧 UID 与新 UID 标识为同一个账号，但插件过去只按
+`credential.userId` 计算账号 ID，导致设置里保存的新 UID 绑定命中过期副本，而持有
+有效 token 的旧 UID 桌面登录态被当成另一个账号，模型目录因此返回 401 并退回 4 个
+兜底模型。
+
+现在保留并规范化 `uidFusionInfo`：旧/新 UID 归到同一个 canonical account ID，旧的
+pre-fusion 绑定仍可解析；镜像凭据副本时会补写融合信息并按过期时间保留最新副本。
+账号池旧成员 ID 与探测记录通过别名迁移到 canonical ID，导出/导入文件也保留
+`uidFusionInfo`，避免跨机导入后再次分裂。
+切换账号绑定后会防抖刷新模型目录，运行中每 5 分钟核对所选凭据变化，登录态刷新或
+UID 融合信息出现时自动重新发现目录；所有目录发现请求按面板串行，慢请求不会用旧账号
+的 wire map 覆盖新账号结果。
+
+验证：`pnpm run check` 136 个文件 / 1768 个测试通过，`pnpm run verify:privacy`
+17 项通过且无 SKIP。
+
+#### CN agent-v3 支持当前轮图片上传（issue #147）
+
+4.20.0 对带图请求明确返回 `501`，因为当时只接了文本与工具调用。现在补上官方 IDE
+资源上传三步：`get_resource_upload_url` → 带 `Content-CRC32` 的 PUT →
+`commit_resource_upload_result`，再把返回的 `image_id` 放进 `create_agent_task` 的
+`user_input.messages` 与 `query`。只上传末尾连续 user 消息段中的当前轮图片，历史图片
+继续只保留文字占位，避免多轮重复上传和误导模型。
+
 ## 4.20.0 (2026-12-25)
 
 ### Fixes

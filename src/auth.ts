@@ -40,10 +40,19 @@ export interface TraeCredential {
    * `host`; see `regionOfCredential`.
    */
   userRegion?: string
+  /** Trae CN account fusion metadata; old/new UID logins are one account. */
+  uidFusionInfo?: TraeUidFusionInfo
   expiresAtMs: number
   refreshExpiresAtMs?: number
   edition: TraeEdition
   source: 'desktop' | 'dsh' | 'cli'
+}
+
+export interface TraeUidFusionInfo {
+  businessUid?: string
+  oldUid?: string
+  newUid?: string
+  businessStatus?: number
 }
 
 export interface TraeRefreshOutcome {
@@ -317,6 +326,7 @@ export function normalizeTraeCredential(raw: unknown, edition: TraeEdition, sour
     ? value['account'] as Record<string, unknown>
     : undefined
   const accountName = optionalString(account?.['username'])
+  const uidFusionInfo = normalizeTraeUidFusionInfo(value['uidFusionInfo'])
   // `tenant_id` is a number or a string depending on the client that wrote it.
   const tenantId = optionalString(account?.['tenant_id']) ?? (typeof account?.['tenant_id'] === 'number' ? String(account['tenant_id']) : undefined)
   return {
@@ -327,10 +337,29 @@ export function normalizeTraeCredential(raw: unknown, edition: TraeEdition, sour
     ...tenantId === undefined ? {} : { tenantId },
     host: hostOfCredential(value, account),
     ...userRegion === undefined ? {} : { userRegion },
+    ...uidFusionInfo === undefined ? {} : { uidFusionInfo },
     expiresAtMs,
     ...refreshExpiresAtMs === undefined ? {} : { refreshExpiresAtMs },
     edition,
     source,
+  }
+}
+
+export function normalizeTraeUidFusionInfo(value: unknown): TraeUidFusionInfo | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const businessUid = optionalString(record['businessUid'])
+  const oldUid = optionalString(record['oldUid'])
+  const newUid = optionalString(record['newUid'])
+  const businessStatus = typeof record['businessStatus'] === 'number' && Number.isFinite(record['businessStatus'])
+    ? record['businessStatus']
+    : undefined
+  if (businessUid === undefined && oldUid === undefined && newUid === undefined && businessStatus === undefined) return undefined
+  return {
+    ...businessUid === undefined ? {} : { businessUid },
+    ...oldUid === undefined ? {} : { oldUid },
+    ...newUid === undefined ? {} : { newUid },
+    ...businessStatus === undefined ? {} : { businessStatus },
   }
 }
 
@@ -347,9 +376,77 @@ export function isEnterpriseAccount(credential: Pick<TraeCredential, 'tenantId'>
   return credential?.tenantId !== undefined && credential.tenantId.trim() !== ''
 }
 
-export function traeAccountId(credential: Pick<TraeCredential, 'edition' | 'userId' | 'accountName'>): string {
-  const stable = `${credential.edition}\0${credential.userId || credential.accountName || 'unknown'}`
+export function traeAccountId(credential: Pick<TraeCredential, 'edition' | 'userId' | 'accountName' | 'uidFusionInfo'>): string {
+  const canonicalUserId = credential.uidFusionInfo?.newUid
+    || credential.uidFusionInfo?.businessUid
+    || credential.userId
+    || credential.accountName
+    || 'unknown'
+  const stable = `${credential.edition}\0${canonicalUserId}`
   return createHash('sha256').update(stable).digest('hex').slice(0, 24)
+}
+
+/** Canonical id plus the pre-fusion id, so old settings keep resolving. */
+export function traeAccountIds(credential: Pick<TraeCredential, 'edition' | 'userId' | 'accountName' | 'uidFusionInfo'>): string[] {
+  const canonical = traeAccountId(credential)
+  const ids = new Set<string>([canonical])
+  const addLegacy = (userId: string | undefined): void => {
+    if ((userId === undefined || userId === '') && credential.userId !== '') return
+    const stable = userId || credential.accountName
+    if (stable === undefined || stable === '') return
+    ids.add(createHash('sha256').update(`${credential.edition}\0${stable}`).digest('hex').slice(0, 24))
+  }
+  addLegacy(credential.userId)
+  addLegacy(credential.uidFusionInfo?.oldUid)
+  addLegacy(credential.uidFusionInfo?.businessUid)
+  return [...ids]
+}
+
+/** Whether a saved id names this account, including a pre-fusion legacy id. */
+export function traeAccountIdMatches(
+  credential: Pick<TraeCredential, 'edition' | 'userId' | 'accountName' | 'uidFusionInfo'>,
+  accountId: string,
+): boolean {
+  return traeAccountIds(credential).includes(accountId)
+}
+
+function uidFusionByOldUid(credentials: readonly TraeCredential[]): Map<string, TraeUidFusionInfo> {
+  const result = new Map<string, TraeUidFusionInfo>()
+  const resultExpiry = new Map<string, number>()
+  const resultSource = new Map<string, TraeCredential['source']>()
+  const score = (fusion: TraeUidFusionInfo, expiresAtMs: number, source: TraeCredential['source']): number =>
+    ({ desktop: 4, cli: 3, dsh: 1 }[source]) * 100
+    + Number(fusion.newUid !== undefined)
+    + Number(fusion.businessUid !== undefined)
+    + Number(fusion.oldUid !== undefined)
+    + Number(fusion.businessStatus !== undefined)
+    + Math.min(Math.max(expiresAtMs, 0), Number.MAX_SAFE_INTEGER) / 1_000_000_000_000_000
+  for (const credential of credentials) {
+    const fusion = credential.uidFusionInfo
+    if (fusion?.oldUid === undefined || fusion.oldUid === '') continue
+    if (fusion.newUid === undefined && fusion.businessUid === undefined) continue
+    for (const key of [fusion.oldUid, fusion.newUid, fusion.businessUid]) {
+      if (key === undefined || key === '') continue
+      const incumbent = result.get(key)
+      if (incumbent === undefined || score(fusion, credential.expiresAtMs, credential.source) > score(incumbent, resultExpiry.get(key) ?? 0, resultSource.get(key) ?? 'dsh')) {
+        result.set(key, fusion)
+        resultExpiry.set(key, credential.expiresAtMs)
+        resultSource.set(key, credential.source)
+      }
+    }
+  }
+  return result
+}
+
+function withUidFusion(credential: TraeCredential, byOldUid: ReadonlyMap<string, TraeUidFusionInfo>): TraeCredential {
+  const fusion = (credential.uidFusionInfo?.oldUid === undefined ? undefined : byOldUid.get(credential.uidFusionInfo.oldUid))
+    ?? byOldUid.get(credential.userId)
+  if (fusion === undefined) return credential
+  if (credential.uidFusionInfo === undefined) return { ...credential, uidFusionInfo: fusion }
+  const merged: TraeUidFusionInfo = { ...credential.uidFusionInfo, ...fusion }
+  const changed = (['businessUid', 'oldUid', 'newUid', 'businessStatus'] as const)
+    .some(key => credential.uidFusionInfo?.[key] !== merged[key])
+  return changed ? { ...credential, uidFusionInfo: merged } : credential
 }
 
 /**
@@ -379,6 +476,7 @@ function credentialOfStored(stored: unknown): TraeCredential | undefined {
   return normalizeTraeCredential({
     token: record['accessToken'], refreshToken: record['refreshToken'], userId: record['userId'], host: record['host'],
     userRegion: record['userRegion'],
+    uidFusionInfo: record['uidFusionInfo'],
     account: record['accountName'] === undefined && record['tenantId'] === undefined
       ? undefined
       : { ...record['accountName'] === undefined ? {} : { username: record['accountName'] }, ...record['tenantId'] === undefined ? {} : { tenant_id: record['tenantId'] } },
@@ -549,6 +647,7 @@ export class TraeCredentialStore {
   private readonly refreshMarginMs: number
   private readonly runningApps: RunningProbe
   private inflight: Promise<TraeCredential> | undefined
+  private inflightBound: Promise<TraeCredential> | undefined
   /**
    * In-flight refreshes of individual accounts, one per account id.
    *
@@ -734,25 +833,38 @@ export class TraeCredentialStore {
   private async mirrorLocalLogins(): Promise<void> {
     const { credentials: discovered } = await this.readDesktopAll()
     const own = await this.readOwns()
-    const ownIds = new Set(own.map(credential => traeAccountId(credential)))
-    const liveIds = new Set(discovered.map(credential => traeAccountId(credential)))
+    const fusionByOldUid = uidFusionByOldUid([...discovered, ...own])
+    const enrichedDiscovered = discovered.map(credential => withUidFusion(credential, fusionByOldUid))
+    const enrichedOwn = own.map(credential => withUidFusion(credential, fusionByOldUid))
+    const ownIds = new Set(enrichedOwn.map(credential => traeAccountId(credential)))
     // The tombstone drop and the mirror write below run in that order but are
     // independent files; the drop is atomic here, under the tombstone lock.
     const tombstones = await this.readTombstones()
-    const stale = [...tombstones].some(id => !liveIds.has(id))
-    if (stale) await this.updateTombstones(ids => { for (const id of [...ids]) { if (!liveIds.has(id)) ids.delete(id) } })
-    const missing = discovered.filter(credential =>
+    const stale = [...tombstones].some(id => !enrichedDiscovered.some(credential => traeAccountIdMatches(credential, id)))
+    if (stale) await this.updateTombstones(ids => {
+      for (const id of [...ids]) {
+        if (!enrichedDiscovered.some(credential => traeAccountIdMatches(credential, id))) ids.delete(id)
+      }
+    })
+    const missing = enrichedDiscovered.filter(credential =>
       this.matchesRegion(credential)
       && !ownIds.has(traeAccountId(credential))
-      && !tombstones.has(traeAccountId(credential)))
-    if (missing.length === 0) return
+      && ![...tombstones].some(id => traeAccountIdMatches(credential, id)))
+    const enrichedChanged = enrichedOwn.some((credential, index) => credential !== own[index])
+    if (missing.length === 0 && !enrichedChanged) return
     const ownPath = this.ownAuthPath()
     await withFileLock(ownPath, async () => {
       const existing = await this.readOwnForMerge(ownPath)
       // A file we could not parse AND could not quarantine is not a base to
       // write over: skipping the mirror keeps the bytes on disk untouched.
       if (existing === undefined) return
-      const byId = new Map(existing.map(credential => [traeAccountId(credential), credential]))
+      const byId = new Map<string, TraeCredential>()
+      for (const item of existing) {
+        const credential = withUidFusion(item, fusionByOldUid)
+        const id = traeAccountId(credential)
+        const incumbent = byId.get(id)
+        if (incumbent === undefined || credential.expiresAtMs > incumbent.expiresAtMs) byId.set(id, credential)
+      }
       for (const credential of missing) {
         const id = traeAccountId(credential)
         // Re-check under the lock: a concurrent refresh may have written the
@@ -770,11 +882,13 @@ export class TraeCredentialStore {
     this.edition = edition
     this.accountId = accountId
     this.inflight = undefined
+    this.inflightBound = undefined
   }
 
   selectAccount(accountId: string | undefined): void {
     this.accountId = accountId
     this.inflight = undefined
+    this.inflightBound = undefined
   }
 
   candidates(): TraeStorageCandidate[] {
@@ -863,9 +977,9 @@ export class TraeCredentialStore {
     const copyIds = new Set<string>()
     for (const credential of await this.readOwns()) {
       if (!this.matchesRegion(credential)) continue
-      copyIds.add(traeAccountId(credential))
+      for (const id of traeAccountIds(credential)) copyIds.add(id)
     }
-    const visible = discovered.filter(credential => copyIds.has(traeAccountId(credential)))
+    const visible = discovered.filter(credential => traeAccountIds(credential).some(id => copyIds.has(id)))
     const offered = this.offered(visible)
     const inUse = this.inUse(discovered, offered)
     /**
@@ -898,7 +1012,7 @@ export class TraeCredentialStore {
       // Exactly one row reads as `selected`, and it is the SAME account
       // `current()` bills. Deriving this flag any other way is how the card and
       // the chat came to disagree.
-      selected: inUseId !== undefined && traeAccountId(credential) === inUseId,
+      selected: inUseId !== undefined && traeAccountIdMatches(credential, inUseId),
     }))
   }
 
@@ -936,8 +1050,9 @@ export class TraeCredentialStore {
    *      their back.
    */
   private inUse(discovered: TraeCredential[], offered: TraeCredential[]): TraeCredential | undefined {
-    if (this.accountId === undefined) return this.preferred(offered)
-    const selected = discovered.find(credential => traeAccountId(credential) === this.accountId)
+    const id = this.accountId
+    if (id === undefined) return this.preferred(offered)
+    const selected = discovered.find(credential => traeAccountIdMatches(credential, id))
     if (this.requireTenant && !isEnterpriseAccount(selected)) return this.preferred(offered)
     return selected
   }
@@ -983,8 +1098,8 @@ export class TraeCredentialStore {
     // The OFFERED list first, because that is the roster the pool enumerated; the
     // discovered list still honours an explicit id the display filter hides, the
     // same way a binding does.
-    const credential = offered.find(item => traeAccountId(item) === id)
-      ?? discovered.find(item => traeAccountId(item) === id)
+    const credential = offered.find(item => traeAccountIdMatches(item, id))
+      ?? discovered.find(item => traeAccountIdMatches(item, id))
     if (credential === undefined) return undefined
     if (this.requireTenant && !isEnterpriseAccount(credential)) return undefined
     return credential
@@ -996,6 +1111,22 @@ export class TraeCredentialStore {
     const rotated = this.rotated(discovered, offered)
     if (rotated !== undefined) return rotated
     return this.inUse(discovered, offered)
+  }
+
+  /** The bound account, ignoring a request-level account-pool rotation. */
+  async boundCredential(): Promise<TraeCredential | undefined> {
+    const discovered = await this.readAll()
+    return this.inUse(discovered, this.offered(discovered))
+  }
+
+  /** Saved/legacy account id → current canonical id, including UID-fusion aliases. */
+  async accountIdAliases(): Promise<Map<string, string>> {
+    const aliases = new Map<string, string>()
+    for (const credential of await this.readAll()) {
+      const canonical = traeAccountId(credential)
+      for (const id of traeAccountIds(credential)) aliases.set(id, canonical)
+    }
+    return aliases
   }
 
   /**
@@ -1016,7 +1147,7 @@ export class TraeCredentialStore {
   async credentialOf(accountId: string): Promise<TraeCredential | undefined> {
     if (accountId === '') return undefined
     const credentials = await this.readAll()
-    return credentials.find(credential => traeAccountId(credential) === accountId)
+    return credentials.find(credential => traeAccountIdMatches(credential, accountId))
   }
 
   /**
@@ -1033,7 +1164,11 @@ export class TraeCredentialStore {
   async copyOf(accountId: string): Promise<TraeCredential | undefined> {
     if (accountId === '') return undefined
     const owns = await this.readOwns()
-    return owns.find(credential => traeAccountId(credential) === accountId)
+    const { credentials: desktop } = await this.readDesktopAll()
+    const fusionByOldUid = uidFusionByOldUid([...desktop, ...owns])
+    return owns.map(credential => withUidFusion(credential, fusionByOldUid))
+      .filter(credential => traeAccountIdMatches(credential, accountId))
+      .sort((left, right) => right.expiresAtMs - left.expiresAtMs)[0]
   }
 
   /**
@@ -1090,6 +1225,7 @@ export class TraeCredentialStore {
    */
   async importAccounts(credentials: readonly Omit<TraeCredential, 'source'>[]): Promise<string[]> {
     if (credentials.length === 0) return []
+    const imported: TraeCredential[] = credentials.map(credential => ({ ...credential, source: 'dsh' }))
     const ownPath = this.ownAuthPath()
     const written: string[] = []
     await withFileLock(ownPath, async () => {
@@ -1097,12 +1233,19 @@ export class TraeCredentialStore {
       // user did not touch — including a refreshed copy this store wrote.
       const existing = await this.readOwnForMerge(ownPath)
       if (existing === undefined) return
+      const fusionByOldUid = uidFusionByOldUid([...existing, ...imported])
       const byId = new Map<string, TraeCredential>()
-      for (const item of existing) byId.set(traeAccountId(item), item)
-      for (const credential of credentials) {
-        const stored: TraeCredential = { ...credential, source: 'dsh' }
+      for (const item of existing) {
+        const credential = withUidFusion(item, fusionByOldUid)
+        const id = traeAccountId(credential)
+        const incumbent = byId.get(id)
+        if (incumbent === undefined || credential.expiresAtMs > incumbent.expiresAtMs) byId.set(id, credential)
+      }
+      for (const credential of imported) {
+        const stored: TraeCredential = { ...withUidFusion(credential, fusionByOldUid), source: 'dsh' }
         const id = traeAccountId(stored)
-        byId.set(id, stored)
+        const incumbent = byId.get(id)
+        if (incumbent === undefined || stored.expiresAtMs > incumbent.expiresAtMs) byId.set(id, stored)
         written.push(id)
       }
       await writeOwn(ownPath, [...byId.values()])
@@ -1112,12 +1255,21 @@ export class TraeCredentialStore {
     if (written.length > 0) {
       this.accountId = written[written.length - 1]
       this.inflight = undefined
+      this.inflightBound = undefined
     }
     return written
   }
 
   async resolve(): Promise<TraeCredential> {
-    const credential = await this.current()
+    return this.resolveOne(await this.current(), false)
+  }
+
+  /** Resolve the bound account, never a request-level pool rotation. */
+  async resolveBound(): Promise<TraeCredential> {
+    return this.resolveOne(await this.boundCredential(), true)
+  }
+
+  private async resolveOne(credential: TraeCredential | undefined, bound: boolean): Promise<TraeCredential> {
     if (credential === undefined) {
       // Distinguish "nothing is signed in" from "the only login names a region
       // this build does not serve" (issue #66). Everything that bills reads a
@@ -1131,6 +1283,10 @@ export class TraeCredentialStore {
       throw new Error(`trae: no signed-in account found (${this.candidates().map(item => item.path).join(' or ')})`)
     }
     if (credential.expiresAtMs > Date.now() + this.refreshMarginMs) return credential
+    if (bound) {
+      this.inflightBound ??= this.refreshNow(credential).finally(() => { this.inflightBound = undefined })
+      return this.inflightBound
+    }
     this.inflight ??= this.refreshNow(credential).finally(() => { this.inflight = undefined })
     return this.inflight
   }
@@ -1235,7 +1391,7 @@ export class TraeCredentialStore {
    * A backup of every rewritten file is left beside it (`.dsh-backup-<stamp>`),
    * because signing a user's editor out is not something to do without a way back.
    */
-  async deleteDesktopLogins(accountId: string): Promise<{
+  async deleteDesktopLogins(accountId: string, aliases: ReadonlySet<string> = new Set([accountId])): Promise<{
     signedOut: TraeEdition[]
     blocked: TraeEdition[]
   }> {
@@ -1263,7 +1419,7 @@ export class TraeCredentialStore {
         claims = parsed as Record<string, unknown>
       } catch { continue }
       const credential = normalizeTraeCredential(claims, candidate.edition, 'desktop')
-      if (credential === undefined || traeAccountId(credential) !== accountId) continue
+      if (credential === undefined || (!aliases.has(traeAccountId(credential)) && !traeAccountIdMatches(credential, accountId))) continue
       const running = await this.runningApps().catch(() => new Set<TraeEdition>())
       if (running.has(candidate.edition)) {
         blocked.push(candidate.edition)
@@ -1310,6 +1466,15 @@ export class TraeCredentialStore {
     blockedApps: TraeEdition[]
   }> {
     let mutated = false
+    const { credentials: discoveredForFusion } = await this.readDesktopAll()
+    const ownForAliases = await this.readOwns()
+    const fusionByOldUid = uidFusionByOldUid([...discoveredForFusion, ...ownForAliases])
+    const aliases = new Set<string>([accountId])
+    for (const credential of [...discoveredForFusion, ...ownForAliases]) {
+      const enriched = withUidFusion(credential, fusionByOldUid)
+      if (!traeAccountIdMatches(enriched, accountId)) continue
+      for (const id of traeAccountIds(enriched)) aliases.add(id)
+    }
     for (const path of this.ownCandidates()) {
       const dropped = await withFileLock(path, async () => {
         // `parseOwn`'s `undefined` (an unreadable file) is normalized to `null`
@@ -1320,8 +1485,10 @@ export class TraeCredentialStore {
         // `undefined` is the third case parseOwn now reports — an UNREADABLE
         // file — and it is left alone too: a delete must not quarantine (or
         // otherwise replace) bytes it could not read, it just declines.
-        if (existing === null || !existing.some(credential => traeAccountId(credential) === accountId)) return false
-        const next = existing.filter(credential => traeAccountId(credential) !== accountId)
+        if (existing === null) return false
+        const enriched = existing.map(credential => withUidFusion(credential, fusionByOldUid))
+        if (!enriched.some(credential => traeAccountIdMatches(credential, accountId))) return false
+        const next = enriched.filter(credential => !traeAccountIdMatches(credential, accountId))
         await writeOwn(path, next)
         return true
       }).catch(() => false)
@@ -1330,23 +1497,26 @@ export class TraeCredentialStore {
     // Tombstone BEFORE the next mirror can run: a delete that is not remembered
     // is a delete the next refresh undoes. The add happens under the tombstone
     // lock so it cannot be lost to a concurrent mirror's drop.
-    await this.updateTombstones(ids => { ids.add(accountId) })
+    await this.updateTombstones(ids => { for (const id of aliases) ids.add(id) })
     // If the id was this account's binding, forget it so `current()` falls back
     // to a real selection instead of pointing at a credential that is gone.
-    if (this.accountId === accountId) {
+    if (this.accountId !== undefined && aliases.has(this.accountId)) {
       this.accountId = undefined
       this.inflight = undefined
+      this.inflightBound = undefined
     }
+    if (this.rotatedAccountId !== undefined && aliases.has(this.rotatedAccountId)) this.setRotatedAccount(undefined)
     // The app half. A copy is only half of the account's presence on this
     // machine: the same login usually also sits in Trae's own storage.json, and
     // Trae reports it again on the next read no matter what the plugin does to
     // its copy — which is exactly why "delete" kept looking broken. So the
     // delete also erases the app login, and a RUNNING app (whose in-memory
     // state would be flushed back over the file) is reported instead of faked.
-    const { signedOut, blocked } = await this.deleteDesktopLogins(accountId)
-    const stillInOwn = (await this.readOwns()).some(credential => traeAccountId(credential) === accountId)
+    const { signedOut, blocked } = await this.deleteDesktopLogins(accountId, aliases)
+    const stillInOwn = (await this.readOwns()).some(credential =>
+      traeAccountIds(withUidFusion(credential, fusionByOldUid)).some(id => aliases.has(id)))
     const { credentials: discovered } = await this.readDesktopAll()
-    const stillSignedIn = discovered.some(credential => traeAccountId(credential) === accountId)
+    const stillSignedIn = discovered.some(credential => traeAccountIds(credential).some(id => aliases.has(id)))
     // `deleted` means "this machine no longer carries the account anywhere":
     // the plugin's copy is gone AND no app login survived. A blocked app is a
     // non-delete — the file is unchanged, so claiming success would be a lie
@@ -1371,6 +1541,8 @@ export class TraeCredentialStore {
    */
   private async readAll(): Promise<TraeCredential[]> {
     const { credentials: desktop } = await this.readDesktopAll()
+    const own = await this.readOwns()
+    const fusionByOldUid = uidFusionByOldUid([...desktop, ...own])
     // One entry per ACCOUNT, holding the FRESHEST copy of it.
     //
     // Keeping the desktop copy whenever both exist looks harmless — the desktop
@@ -1398,11 +1570,11 @@ export class TraeCredentialStore {
       const incumbent = byAccount.get(id)
       if (incumbent === undefined || credential.expiresAtMs > incumbent.expiresAtMs) byAccount.set(id, credential)
     }
-    for (const credential of desktop) consider(credential)
+    for (const credential of desktop) consider(withUidFusion(credential, fusionByOldUid))
     // The own copies are accepted for every edition: they are refresh results
     // the plugin itself wrote, so an international account's refreshed
     // credential must not be dropped just because it is not a CN edition.
-    for (const own of await this.readOwns()) consider(own)
+    for (const credential of own) consider(withUidFusion(credential, fusionByOldUid))
     return [...byAccount.values()]
   }
 
@@ -1481,7 +1653,16 @@ export class TraeCredentialStore {
     for (const candidate of this.candidates()) {
       try {
         const credential = this.credentialFrom(candidate, await readFile(candidate.path, 'utf8'))
-        if (!credentials.some(existing => traeAccountId(existing) === traeAccountId(credential))) credentials.push(credential)
+        const id = traeAccountId(credential)
+        const index = credentials.findIndex(existing => traeAccountId(existing) === id)
+        if (index === -1) credentials.push(credential)
+        else if (credential.expiresAtMs > credentials[index]!.expiresAtMs) {
+          const previous = credentials[index]!
+          const uidFusionInfo = previous.uidFusionInfo === undefined
+            ? credential.uidFusionInfo
+            : { ...previous.uidFusionInfo, ...credential.uidFusionInfo }
+          credentials[index] = uidFusionInfo === undefined ? credential : { ...credential, uidFusionInfo }
+        }
       } catch (error: unknown) {
         // One stale, partially written, unsupported, or signed-out Trae
         // installation must not hide valid accounts from the others. The
@@ -1594,6 +1775,7 @@ export class TraeCredentialStore {
         ...outcome.host === undefined ? {} : { host: outcome.host },
         source: 'dsh',
       }
+      let refreshedCredential = refreshed
       const ownPath = this.ownAuthPath()
       await withFileLock(ownPath, async () => {
         // Read-modify-write, NOT overwrite. Since version 2 this file holds
@@ -1607,12 +1789,16 @@ export class TraeCredentialStore {
         // the refreshed token is returned to this request but not persisted,
         // and the next refresh retries the merge against the intact bytes.
         if (existing === undefined) return
-        const refreshedId = traeAccountId(refreshed)
-        const entries = existing.filter(item => traeAccountId(item) !== refreshedId)
-        entries.push(refreshed)
+        const fusionByOldUid = uidFusionByOldUid([refreshed, ...existing])
+        refreshedCredential = withUidFusion(refreshed, fusionByOldUid)
+        const refreshedId = traeAccountId(refreshedCredential)
+        const entries = existing
+          .map(item => withUidFusion(item, fusionByOldUid))
+          .filter(item => !traeAccountIdMatches(item, refreshedId))
+        entries.push(refreshedCredential)
         await writeOwn(ownPath, entries)
       })
-      return refreshed
+      return refreshedCredential
     } catch (error: unknown) {
       if (credential.expiresAtMs > Date.now() + 30_000) return credential
       throw new Error(`trae: token refresh failed and access token is expired (${String(error)}); sign in again in Trae, or if you switched Trae accounts, select the current account in the plugin account list and save`)

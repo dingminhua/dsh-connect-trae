@@ -20,7 +20,7 @@
  * @module dsh-connect-trae/transfer
  */
 
-import { traeAccountId, type TraeCredential } from './auth.ts'
+import { normalizeTraeUidFusionInfo, traeAccountId, type TraeCredential, type TraeUidFusionInfo } from './auth.ts'
 import { regionOfHost, regionOfUserRegion, type TraeRegion, type TraeServiceRegion } from './region.ts'
 import type { TraeEdition } from './paths.ts'
 
@@ -36,6 +36,8 @@ export interface TraeTransferRecord {
   expiresAt?: number
   /** Epoch **milliseconds**, per the shared contract. */
   refreshExpiresAt?: number
+  /** Optional Trae CN account-fusion metadata, preserved across export/import. */
+  uidFusionInfo?: TraeUidFusionInfo
   /** The original auth document, carried verbatim for the write-back path. */
   auth_raw?: unknown
 }
@@ -162,6 +164,7 @@ export function traeTransferRecordOf(
     ...credential.host !== '' ? { domain: credential.host } : {},
     ...(credential.expiresAtMs > 0 ? { expiresAt: credential.expiresAtMs } : {}),
     ...credential.refreshExpiresAtMs === undefined ? {} : { refreshExpiresAt: credential.refreshExpiresAtMs },
+    ...credential.uidFusionInfo === undefined ? {} : { uidFusionInfo: credential.uidFusionInfo },
     auth_raw: authRawDocument,
   }
   return record
@@ -265,6 +268,7 @@ export function credentialOfTransferRecord(record: TraeTransferRecord): Omit<Tra
   const host = typeof record['domain'] === 'string' ? record['domain'] : ''
   const edition = editionOfDomain(host) ?? 'cn'
   const userRegion = userRegionOfRaw(record['auth_raw'])
+  const uidFusionInfo = normalizeTraeUidFusionInfo(record['uidFusionInfo'])
   return {
     accessToken,
     ...refreshToken === '' ? {} : { refreshToken },
@@ -272,6 +276,7 @@ export function credentialOfTransferRecord(record: TraeTransferRecord): Omit<Tra
     ...accountName === undefined ? {} : { accountName },
     host,
     ...userRegion === undefined ? {} : { userRegion },
+    ...uidFusionInfo === undefined ? {} : { uidFusionInfo },
     expiresAtMs,
     ...refreshExpiresAtMs === undefined ? {} : { refreshExpiresAtMs },
     edition,
