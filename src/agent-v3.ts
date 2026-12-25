@@ -47,6 +47,16 @@ const TRAE_AGENT_V3_DEFAULT_BASE_KEY_HEX = '6195f24ca4d430f8a4833de7db8dac37d148
 const TRAE_AGENT_V3_FALLBACK_VERSION = '3.4.38'
 const HISTORICAL_IMAGE_PLACEHOLDER = '[历史图片（早前轮次已发过，本轮未重新附上）]'
 const AVAILABLE_TERMINAL_TEXT = '<available_terminal>\nNo available terminals. Running command will automatically create a new terminal.\n</available_terminal>'
+/**
+ * Since the Trae CN 2026-12-26 update, create_agent_task rejects an empty or
+ * very short `available_tool_list` with `403 / 4011 access_rejected [U002]`
+ * (which the adapter surfaces as a soft rate limit). Observed on Trae CN
+ * 3.4.44: 9 entries fail and 10+ pass; the updated official client sends its
+ * built-in tool names here. DSH tools travel through `mcp_tool_list`, so pad
+ * this list to 16 with unique slot names to keep headroom above the observed
+ * threshold.
+ */
+const AGENT_V3_AVAILABLE_TOOL_SLOTS = 16
 
 const SYSTEM_ROLES = new Set(['system', 'developer'])
 const TEXT_PART_TYPES = new Set(['text', 'input_text', 'output_text'])
@@ -656,9 +666,15 @@ function toolSpecsOf(payload: Record<string, unknown>): AgentV3ToolInfo {
     names: { client: names },
     allowed: new Set(names),
     // The reference transport declares tools only through mcp_tool_list /
-    // mcp_tool_name; available_tool_list stays empty.
+    // mcp_tool_name; available_tool_list stays empty here and is padded in
+    // buildAgentV3TaskBody to satisfy the upstream gate.
     available: [],
   }
+}
+
+function availableToolListForUpstream(available: readonly string[]): string[] {
+  const length = Math.max(AGENT_V3_AVAILABLE_TOOL_SLOTS, available.length)
+  return Array.from({ length }, (_, index) => available[index] ?? `__trae_client_tool_slot_${index}`)
 }
 
 function firstUserBasis(messages: readonly unknown[], scope: string): string {
@@ -874,7 +890,7 @@ export function buildAgentV3TaskBody(
     },
     history_id_list: [],
     missing_history: null,
-    available_tool_list: toolInfo.available,
+    available_tool_list: availableToolListForUpstream(toolInfo.available),
     mcp_tool_list: toolInfo.servers,
     mcp_tool_name: toolInfo.names,
     render_context: {

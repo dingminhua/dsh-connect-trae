@@ -174,7 +174,21 @@ describe('agent-v3 request body', () => {
     expect(servers[0]?.tools[0]?.name).toBe('echo')
     expect(servers[0]?.tools[0]?.full_label).toBe('client_echo')
     expect(body['mcp_tool_name']).toEqual({ client: ['echo'] })
-    expect(body['available_tool_list']).toEqual([])
+    expect((body['available_tool_list'] as string[]).length).toBeGreaterThanOrEqual(10)
+  })
+
+  it('pads available_tool_list for the upstream gate when no MCP tools are declared', () => {
+    const payload: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+    }
+    const body = buildAgentV3TaskBody(payload, 'deepseek-v4.1-flash', credential, identity)
+    const available = body['available_tool_list'] as string[]
+    expect(available.length).toBeGreaterThanOrEqual(10)
+    expect(new Set(available).size).toBe(available.length)
+    expect(available.every(name => name.trim() !== '')).toBe(true)
+    expect(body['mcp_tool_list']).toEqual([])
+    expect(body['mcp_tool_name']).toEqual({})
   })
 
   it('normalises draft-3 tool schemas before sending them to agent-v3', () => {
