@@ -1192,7 +1192,7 @@ export function translateAgentV3Response(response: Response, allowedNames: Reado
       let sawText = false
       let sawTerminal = false
       let taskCompletion: boolean | undefined
-      let finishReason = 'stop'
+      let finishReason: string | undefined
       let errorSeen = false
       let finalized = false
       let closed = false
@@ -1248,19 +1248,27 @@ export function translateAgentV3Response(response: Response, allowedNames: Reado
         if (finalized || errorSeen) return
         finalized = true
         const calls = buildToolCalls()
-        const hardStop = finishReason === 'length' || finishReason === 'content_filter' || finishReason === 'network_error'
+        const terminalReason = finishReason ?? 'unknown'
+        const hardStop = terminalReason === 'length' || terminalReason === 'content_filter' || terminalReason === 'network_error'
         if (calls.length > 0) {
           enqueue(`event: output\ndata: ${JSON.stringify({ tool_calls: calls })}\n\n`)
           flushUsage()
-          enqueue(`event: done\ndata: ${JSON.stringify({ finish_reason: hardStop ? finishReason : 'tool_calls' })}\n\n`)
+          enqueue(`event: done\ndata: ${JSON.stringify({ finish_reason: hardStop ? terminalReason : 'tool_calls' })}\n\n`)
           return
         }
         if (sawText) {
           flushUsage()
-          enqueue(`event: done\ndata: ${JSON.stringify({ finish_reason: hardStop ? finishReason : 'stop' })}\n\n`)
+          enqueue(`event: done\ndata: ${JSON.stringify({ finish_reason: hardStop ? terminalReason : 'stop' })}\n\n`)
           return
         }
-        emitError({ message: taskCompletion === false ? 'agent-v3 ended with task_completion=false and no content' : 'agent-v3 returned no content' })
+        emitError({
+          message: `${taskCompletion === false ? 'agent-v3 ended with task_completion=false' : 'agent-v3 returned no content'}; finish_reason=${terminalReason}`,
+          extra: {
+            ...terminalReason === 'content_filter' ? {} : { agentV3Incomplete: true },
+            finish_reason: terminalReason,
+            task_completion: taskCompletion,
+          },
+        })
       }
 
       const handleEvent = (name: string, dataText: string): void => {

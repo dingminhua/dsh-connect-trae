@@ -121,9 +121,12 @@ const PROMO_IDENTITY_HINT = 'Trae refused a new-user promo model because the req
 /** A readable message for an in-stream Trae failure, with its code preserved. */
 export function describeTraeFailure(failure: TraeFailure): string {
   const plan = traeErrorPlan(failure.extra)
+  const incomplete = typeof failure.extra === 'object' && failure.extra !== null
+    && (failure.extra as { agentV3Incomplete?: unknown }).agentV3Incomplete === true
   const hint = failure.code === 2001 && /promo request identity/i.test(failure.message)
     ? PROMO_IDENTITY_HINT
-    : failure.code === undefined ? 'Trae refused the request' : TRAE_ERROR_HINTS[failure.code] ?? 'Trae refused the request'
+    : incomplete ? 'Trae returned an incomplete response'
+      : failure.code === undefined ? 'Trae refused the request' : TRAE_ERROR_HINTS[failure.code] ?? 'Trae refused the request'
   const parts = [
     hint,
     ...plan === undefined ? [] : [`plan ${plan}`],
@@ -169,6 +172,10 @@ export function describeTraeFailure(failure: TraeFailure): string {
  * condition that is retryable by definition.
  */
 function classifyTraeFailure(failure: TraeFailure): { status: number; kind: TraeUpstreamErrorKind } {
+  if (typeof failure.extra === 'object' && failure.extra !== null
+    && (failure.extra as { agentV3Incomplete?: unknown }).agentV3Incomplete === true) {
+    return { status: 502, kind: 'server' }
+  }
   if (failure.code === 1001) return { status: 401, kind: 'authentication' }
   if (failure.code === 1005 || failure.code === 4008) return { status: 402, kind: 'hard_credit' }
   if (failure.code === 3004 || failure.code === 4011 || failure.code === 4017) return { status: 429, kind: 'soft_rate' }

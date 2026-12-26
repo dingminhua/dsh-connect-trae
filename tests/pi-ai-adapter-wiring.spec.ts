@@ -18,6 +18,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context, Model } from '@earendil-works/pi-ai'
+import type { RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
 
 const seen: Context[] = []
 const stubApi = {
@@ -147,6 +148,47 @@ describe('createTraeAdapter — generation source', () => {
       const roles = received?.messages.map(message => (message as { role?: unknown }).role)
       expect(roles).toContain('system')
     }
+  })
+})
+
+describe('createTraeAdapter — runtime timeout and retry policy', () => {
+  it('keeps the historical defaults when no runtime config is supplied', async () => {
+    const { createTraeAdapter, TRAE_PROVIDER } = await import('../src/adapter.ts')
+    const { TraeCatalog } = await import('../src/catalog.ts')
+    const built = createTraeAdapter({ shim, catalog: new TraeCatalog('cn') })
+    const snapshot = (built.adapter as unknown as { current: () => { profiles: Map<string, { streamIdleTimeoutMs: number; retryPolicy: { mode: string; maxRetries: number } }> } }).current()
+    expect(snapshot.profiles.get(TRAE_PROVIDER)).toMatchObject({ streamIdleTimeoutMs: 300_000, retryPolicy: { mode: 'normal', maxRetries: 5 } })
+  })
+
+  it('reads live config and rebuilds the profile on invalidate', async () => {
+    const { createTraeAdapter, TRAE_PROVIDER } = await import('../src/adapter.ts')
+    const { TraeCatalog } = await import('../src/catalog.ts')
+    let timeout = 1_234
+    let retry: RetryPolicyConfig = { mode: 'normal', maxRetries: 2, backoff: { initialDelayMs: 100, maxDelayMs: 1_000, jitterRatio: 0 } }
+    let profileErrors = 0
+    const built = createTraeAdapter({
+      shim,
+      catalog: new TraeCatalog('cn'),
+      streamIdleTimeoutMs: () => timeout,
+      retryPolicy: () => retry,
+      onProfileError: () => { profileErrors += 1 },
+    })
+    const profile = (): { streamIdleTimeoutMs: number; retryPolicy: { mode: string; maxRetries?: number } } => {
+      const snapshot = (built.adapter as unknown as { current: () => { profiles: Map<string, unknown> } }).current()
+      return snapshot.profiles.get(TRAE_PROVIDER) as { streamIdleTimeoutMs: number; retryPolicy: { mode: string; maxRetries?: number } }
+    }
+    expect(profile()).toMatchObject({ streamIdleTimeoutMs: 1_234, retryPolicy: { mode: 'normal', maxRetries: 2 } })
+    timeout = 5_678
+    retry = { mode: 'normal', maxRetries: 7, backoff: { initialDelayMs: 200, maxDelayMs: 2_000, jitterRatio: 0.1 } }
+    built.invalidate()
+    expect(profile()).toMatchObject({ streamIdleTimeoutMs: 5_678, retryPolicy: { mode: 'normal', maxRetries: 7 } })
+    retry = { mode: 'normal', maxRetries: 9, backoff: { initialDelayMs: 2_000, maxDelayMs: 1_000, jitterRatio: 0 } }
+    expect(() => built.invalidate()).not.toThrow()
+    expect(profile().retryPolicy.maxRetries).toBe(7)
+    expect(profileErrors).toBe(1)
+    timeout = 2_000_000
+    built.invalidate()
+    expect(profile().streamIdleTimeoutMs).toBe(300_000)
   })
 })
 

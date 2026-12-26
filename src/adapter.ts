@@ -1,7 +1,7 @@
 import { createProvider } from '@earendil-works/pi-ai'
 import type { Api, AuthContext, Context, CredentialStore, Message, Model, Provider, ProviderStreams, Tool } from '@earendil-works/pi-ai'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
-import { ReasoningEffortId, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, resolveRetryPolicy, type RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
 import type { LlmModelInfo, LlmResolvedModelInfo, PreparedAdapterCall } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai'
@@ -729,6 +729,12 @@ export interface TraeAdapterOptions {
    */
   secret?: string
   resolveAttachments?: () => AttachmentStore | undefined
+  /** Live stream idle timeout in milliseconds; defaults to 300000. */
+  streamIdleTimeoutMs?: () => number
+  /** Live provider-owned retry policy; undefined selects DSH's normal defaults. */
+  retryPolicy?: () => RetryPolicyConfig | undefined
+  /** Reports invalid live profile config; the last valid policy is retained. */
+  onProfileError?: (error: unknown) => void
   /**
    * Override the resolved pi-ai generation (see {@link withContextAdaptation});
    * tests use it to exercise the combination this machine does not have
@@ -775,12 +781,26 @@ export function createTraeAdapter(options: TraeAdapterOptions): TraeAdapter {
     api: withContextAdaptation(openAICompletionsApi(), generation),
   })
   const provider: Provider = { ...base, getModels: () => buildModels() }
-  const profile: ResolvedPiAiProviderProfile = {
-    provider: providerId,
-    displayName: providerName,
-    streamIdleTimeoutMs: TRAE_STREAM_IDLE_TIMEOUT_MS,
-    retryPolicy: resolveRetryPolicy(undefined, 'dsh-connect-trae retryPolicy'),
-    configuredMaxTokens: new Map(),
+  let lastRetryPolicy: ReturnType<typeof resolveRetryPolicy> | undefined
+  const buildProfile = (): ResolvedPiAiProviderProfile => {
+    let retryPolicy: ReturnType<typeof resolveRetryPolicy>
+    try {
+      retryPolicy = resolveRetryPolicy(options.retryPolicy?.(), 'dsh-connect-trae retryPolicy')
+      lastRetryPolicy = retryPolicy
+    } catch (error) {
+      options.onProfileError?.(error)
+      retryPolicy = lastRetryPolicy ?? resolveRetryPolicy(undefined, 'dsh-connect-trae retryPolicy')
+    }
+    const configuredTimeout = options.streamIdleTimeoutMs?.() ?? TRAE_STREAM_IDLE_TIMEOUT_MS
+    const streamIdleTimeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout >= 1_000 && configuredTimeout <= 1_800_000
+      ? configuredTimeout
+      : TRAE_STREAM_IDLE_TIMEOUT_MS
+    return {
+      provider: providerId,
+      displayName: providerName,
+      streamIdleTimeoutMs,
+      retryPolicy,
+      configuredMaxTokens: new Map(),
     // DSH 0.1.5 made `modelErrors` a required field on this profile: the
     // adapter now consults it per model before a request and fails the call
     // with `INVALID_CONFIG` when the id is present. This plugin builds its
@@ -803,11 +823,12 @@ export function createTraeAdapter(options: TraeAdapterOptions): TraeAdapter {
     // the belt.
     defaultContextWindow: FALLBACK_CONTEXT_WINDOW,
     ...requestImageBudgets(providerId),
-    piProvider: provider,
+      piProvider: provider,
+    }
   }
   // Replacing (not mutating) the map is what `invalidate` uses to force the
   // adapter's next profiles read to rebuild its snapshot.
-  let profiles = new Map<string, ResolvedPiAiProviderProfile>([[providerId, profile]])
+  let profiles = new Map<string, ResolvedPiAiProviderProfile>([[providerId, buildProfile()]])
   /**
    * The level one model should run at, resolved from the LIVE catalog.
    *
@@ -857,7 +878,7 @@ export function createTraeAdapter(options: TraeAdapterOptions): TraeAdapter {
   return {
     adapter,
     invalidate() {
-      profiles = new Map([[providerId, profile]])
+      profiles = new Map([[providerId, buildProfile()]])
     },
   }
 }

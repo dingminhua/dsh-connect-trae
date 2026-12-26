@@ -22,7 +22,7 @@ import { readAutoCheckin, writeAutoCheckin } from './auto-checkin-store.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-settings'
-import type { AdapterRegistrationHandle, DirectoryRegistrationHandle } from '@deepseek-ai/dsh-llm'
+import { RetryPolicySchema, type AdapterRegistrationHandle, type DirectoryRegistrationHandle, type RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import {
@@ -375,6 +375,10 @@ export interface Config {
    * it (a hand-edited file, or a profile written before this field existed).
    */
   refreshIntervalMinutes?: TraeRefreshIntervalMinutes
+  /** Stream idle timeout in milliseconds; defaults to 300000. */
+  streamIdleTimeoutMs?: number
+  /** Provider-owned retry policy; undefined selects DSH's normal defaults. */
+  retryPolicy?: RetryPolicyConfig
   /**
    * Per-region model state, keyed `cn` | `ai`. The CN and international apps
    * expose different rosters, so each keeps its own directory and selection
@@ -723,6 +727,14 @@ export const Config: z<Config> = z.object({
       .default(TRAE_REFRESH_INTERVAL_DEFAULT_MINUTES)
       .description('自动刷新间隔（分钟）：卡片与输入框读数共用。可选 1 / 5 / 10 / 30 / 60，默认 5。每次刷新会读取用量（两次只读的上游请求），间隔越短请求越频繁。'),
   ) as unknown as z<TraeRefreshIntervalMinutes>,
+  streamIdleTimeoutMs: asVolatile(
+    z.number().step(1).min(1_000).max(1_800_000).default(300_000)
+      .description('流空闲超时（毫秒）：超过此时长没有新的流式输出就判定超时。默认 300000（5 分钟），可按网络情况调小。'),
+  ),
+  retryPolicy: asVolatile(
+    RetryPolicySchema.default({ mode: 'normal' })
+      .description('模型请求重试策略：可配置最大重试次数、可重试错误码、初始/最大退避与抖动。默认使用 DSH 的 normal 策略。'),
+  ) as unknown as z<RetryPolicyConfig>,
   accounts: asVolatile(accountSelectionConfig.description('Per-panel account selections, keyed cn | enterprise | ai')) as z<Partial<Record<TraePanel, string>>>,
   regions: asVolatile(z.dict(regionStateConfig).default({}).description('Per-panel model directory and selection, keyed cn | enterprise | ai')),
   lastCatalog: z.array(modelConfig).description('Deprecated: pre-region-split CN model directory') as z<TraeModelInfo[]>,
@@ -2726,6 +2738,9 @@ export function apply(ctx: Context, config: Config): void {
           // save must reach the very next request, and the config document it
           // reads is rebuilt by the loader on each volatile update.
           defaultEfforts: () => thinkingEffortsOf(current(), panel),
+          streamIdleTimeoutMs: () => unwrapVolatile(current().streamIdleTimeoutMs) ?? 300_000,
+          retryPolicy: () => unwrapVolatile(current().retryPolicy),
+          onProfileError: error => ctx.logger.warn('dsh-connect-trae: invalid runtime profile config; keeping the last valid policy', error),
         })
         stack.invalidateAdapter = () => {
           trae.invalidate()

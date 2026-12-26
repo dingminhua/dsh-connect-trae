@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.20.3 (2026-12-26)
+
+### Fixes
+
+#### 流空闲超时与重试策略可配置（issue #154）
+
+`trae-enterprise` 等由插件直接注册的 provider 过去固定使用 300 秒流空闲超时和 DSH
+默认重试策略，网络拥塞时主 agent 会长时间空等。现在设置中新增
+`streamIdleTimeoutMs`（1–1800 秒）与 `retryPolicy`（normal/always、最大重试次数、
+可重试错误码、退避与抖动）；配置变更后 adapter 会重建 profile，无需重启插件。
+
+#### agent-v3 空收尾保留终态并视为可重试服务端失败（issue #155）
+
+上游间歇返回只有 thought、随后 `task_completion=false` 且无正文/工具调用时，错误
+现在保留 `finish_reason` 与 `task_completion`，主文案改为「Trae returned an incomplete
+response」，并映射为 `502 server`，让 DSH 的重试/换号策略继续处理，而不是统一变成
+不可重试的 `400 client`。没有任何正文/工具调用的 generic no-content 终态也同样按
+可重试服务端失败处理。
+
+验证：`pnpm run check` 136 个文件 / 1789 个测试通过，typecheck 与 build 通过。
+
 ## 4.20.2 (2026-12-26)
 
 ### Fixes

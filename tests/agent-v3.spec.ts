@@ -415,6 +415,57 @@ describe('agent-v3 through TraeSoloBridge', () => {
     const text = await response.text()
     expect(text).toContain('"finish_reason":"network_error"')
   })
+
+  it('reports an incomplete agent-v3 terminal as a retryable server failure', async () => {
+    const { fetchImpl } = recordingFetch(() => agentV3Response([
+      agentV3Event('turn_completion', { finish_reason: 'length', task_completion: false }),
+    ]))
+    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 502, kind: 'server' })
+    if (!result.ok) {
+      expect(result.message).toContain('finish_reason=length')
+      expect(result.message).toContain('task_completion=false')
+      expect(result.message).toContain('Trae returned an incomplete response')
+    }
+  })
+
+  it('keeps the incomplete terminal details when reasoning already opened the stream', async () => {
+    const { fetchImpl } = recordingFetch(() => agentV3Response([
+      agentV3Event('thought', { thought: '', reasoning_content: 'planning the next step' }),
+      agentV3Event('turn_completion', { finish_reason: 'length', task_completion: false }),
+    ]))
+    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const failure = await result.response.text().then(() => undefined, error => error)
+    expect(failure).toMatchObject({
+      name: 'TraeStreamFailure', kind: 'server', status: 502,
+      message: expect.stringContaining('finish_reason=length'),
+    })
+    expect(failure).toMatchObject({ message: expect.stringContaining('task_completion=false') })
+  })
+
+  it('does not retry an empty content-filter terminal as a server failure', async () => {
+    const { fetchImpl } = recordingFetch(() => agentV3Response([
+      agentV3Event('turn_completion', { finish_reason: 'content_filter', task_completion: false }),
+    ]))
+    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 400, kind: 'client' })
+  })
+
+  it('reports an empty stream without a terminal event as unknown', async () => {
+    const { fetchImpl } = recordingFetch(() => agentV3Response([]))
+    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 502, kind: 'server', message: expect.stringContaining('finish_reason=unknown') })
+  })
 })
 
 describe('agent-v3 fallbacks and errors', () => {
