@@ -1,4 +1,4 @@
-import { copyFile, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
+import { copyFile, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
@@ -751,18 +751,89 @@ export class TraeCredentialStore {
    * tombstones", never a failing store — losing the list only re-mirrors an
    * account, it never locks the user out.
    */
-  private async readTombstones(): Promise<Set<string>> {
+  private async readTombstoneDocument(): Promise<{ ids: Set<string>; entries: Map<string, number>; version: number }> {
     const text = await readFile(this.deletedPath(), 'utf8').catch(() => '')
-    if (text.trim() === '') return new Set()
+    if (text.trim() === '') return { ids: new Set(), entries: new Map(), version: 2 }
     try {
       const parsed = JSON.parse(text) as unknown
+      const record = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? parsed as { ids?: unknown; entries?: unknown; version?: unknown }
+        : undefined
       const ids = Array.isArray(parsed)
         ? parsed
-        : typeof parsed === 'object' && parsed !== null && Array.isArray((parsed as { ids?: unknown }).ids)
-          ? (parsed as { ids: unknown[] }).ids
+        : Array.isArray(record?.ids)
+          ? record.ids
           : []
-      return new Set(ids.filter((id): id is string => typeof id === 'string' && TRAE_ACCOUNT_ID_RE.test(id)))
-    } catch { return new Set() }
+      const entries = new Map<string, number>()
+      if (Array.isArray(record?.entries)) {
+        for (const raw of record.entries) {
+          const item = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw as { id?: unknown; recordedAtMs?: unknown } : undefined
+          if (typeof item?.id !== 'string' || !TRAE_ACCOUNT_ID_RE.test(item.id)) continue
+          if (typeof item.recordedAtMs !== 'number' || !Number.isFinite(item.recordedAtMs)) continue
+          entries.set(item.id, item.recordedAtMs)
+        }
+      }
+      return {
+        ids: new Set(ids.filter((id): id is string => typeof id === 'string' && TRAE_ACCOUNT_ID_RE.test(id))),
+        entries,
+        version: typeof record?.version === 'number' ? record.version : 1,
+      }
+    } catch { return { ids: new Set(), entries: new Map(), version: 2 } }
+  }
+
+  private async readTombstones(): Promise<Set<string>> {
+    return (await this.readTombstoneDocument()).ids
+  }
+
+  private async cleanOrphanTombstoneLock(): Promise<void> {
+    const lock = `${this.deletedPath()}.lock`
+    const info = await stat(lock).catch(() => undefined)
+    if (info === undefined || Date.now() - info.mtimeMs < 60_000) return
+    const record = await readFile(lock, 'utf8').catch(() => undefined)
+    if (record === undefined || /^\d+\s*$/u.test(record)) return
+    const claim = `${lock}.cleanup`
+    const takeover = `${claim}.takeover`
+    const token = `${process.pid}:${Date.now()}`
+    const tryClaim = async (): Promise<boolean> => {
+      try { await writeFile(claim, token, { mode: 0o600, flag: 'wx' }); return true } catch { return false }
+    }
+    const tryTakeover = async (): Promise<boolean> => {
+      try { await writeFile(takeover, token, { mode: 0o600, flag: 'wx' }); return true } catch { return false }
+    }
+    const deadRecord = (value: string): boolean => {
+      const pid = /^(\d+)/u.exec(value)?.[1]
+      if (pid === undefined) return true
+      try { process.kill(Number(pid), 0); return false } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' }
+    }
+    if (!await tryClaim()) {
+      const claimInfo = await stat(claim).catch(() => undefined)
+      if (claimInfo === undefined || Date.now() - claimInfo.mtimeMs < 60_000) return
+      const claimRecord = await readFile(claim, 'utf8').catch(() => undefined)
+      if (claimRecord === undefined || !deadRecord(claimRecord)) return
+      if (!await tryTakeover()) {
+        const takeoverInfo = await stat(takeover).catch(() => undefined)
+        const takeoverRecord = await readFile(takeover, 'utf8').catch(() => undefined)
+        if (takeoverInfo === undefined || takeoverRecord === undefined || Date.now() - takeoverInfo.mtimeMs < 60_000 || !deadRecord(takeoverRecord)) return
+        await rm(takeover, { force: true }).catch(() => undefined)
+        if (!await tryTakeover()) return
+      }
+      try {
+        if (await readFile(claim, 'utf8').catch(() => undefined) !== claimRecord) return
+        await rm(claim, { force: true }).catch(() => undefined)
+        if (!await tryClaim()) return
+      } finally {
+        if (await readFile(takeover, 'utf8').catch(() => undefined) === token) await rm(takeover, { force: true }).catch(() => undefined)
+      }
+    }
+    try {
+      const current = await stat(lock).catch(() => undefined)
+      const currentRecord = await readFile(lock, 'utf8').catch(() => undefined)
+      if (current === undefined || current.mtimeMs !== info.mtimeMs || currentRecord !== record) return
+      if (/^\d+\s*$/u.test(currentRecord)) return
+      await rm(lock, { force: true }).catch(() => undefined)
+    } finally {
+      if (await readFile(claim, 'utf8').catch(() => undefined) === token) await rm(claim, { force: true }).catch(() => undefined)
+    }
   }
 
   /**
@@ -780,12 +851,18 @@ export class TraeCredentialStore {
    * Fire-and-forget safe: a failed update only delays a tombstone change until
    * the next mirror or delete, so errors are swallowed like the readers'.
    */
-  private async updateTombstones(mutator: (ids: Set<string>) => void): Promise<void> {
+  private async updateTombstones(mutator: (ids: Set<string>, entries: Map<string, number>) => void): Promise<void> {
     const path = this.deletedPath()
+    await this.cleanOrphanTombstoneLock()
     await withFileLock(path, async () => {
-      const ids = await this.readTombstones()
-      mutator(ids)
-      await writeFileAtomic(path, `${JSON.stringify({ version: 1, ids: [...ids] }, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 })
+      const document = await this.readTombstoneDocument()
+      mutator(document.ids, document.entries)
+      for (const id of document.ids) if (!document.entries.has(id)) document.entries.set(id, 0)
+      await writeFileAtomic(path, `${JSON.stringify({
+        version: 2,
+        ids: [...document.ids],
+        entries: [...document.entries].filter(([id]) => document.ids.has(id)).map(([id, recordedAtMs]) => ({ id, recordedAtMs })),
+      }, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 })
     }).catch(() => undefined)
   }
 
@@ -836,22 +913,45 @@ export class TraeCredentialStore {
     const fusionByOldUid = uidFusionByOldUid([...discovered, ...own])
     const enrichedDiscovered = discovered.map(credential => withUidFusion(credential, fusionByOldUid))
     const enrichedOwn = own.map(credential => withUidFusion(credential, fusionByOldUid))
-    const ownIds = new Set(enrichedOwn.map(credential => traeAccountId(credential)))
     // The tombstone drop and the mirror write below run in that order but are
     // independent files; the drop is atomic here, under the tombstone lock.
-    const tombstones = await this.readTombstones()
+    const tombstoneDocument = await this.readTombstoneDocument()
+    let tombstones = tombstoneDocument.ids
+    const legacyFusionTombstones = new Set<string>()
+    for (const credential of enrichedDiscovered) {
+      const aliases = traeAccountIds(credential)
+      if (aliases.length <= 1) continue
+      const matched = aliases.filter(id => tombstones.has(id))
+      if (matched.length === 1 && (tombstoneDocument.entries.get(matched[0]!) ?? 0) === 0) {
+        legacyFusionTombstones.add(matched[0]!)
+      }
+    }
+    if (legacyFusionTombstones.size > 0) {
+      await this.updateTombstones((ids, entries) => {
+        for (const id of legacyFusionTombstones) { ids.delete(id); entries.delete(id) }
+      })
+      tombstones = await this.readTombstones()
+    }
     const stale = [...tombstones].some(id => !enrichedDiscovered.some(credential => traeAccountIdMatches(credential, id)))
-    if (stale) await this.updateTombstones(ids => {
+    if (stale) await this.updateTombstones((ids, entries) => {
       for (const id of [...ids]) {
-        if (!enrichedDiscovered.some(credential => traeAccountIdMatches(credential, id))) ids.delete(id)
+        if (!enrichedDiscovered.some(credential => traeAccountIdMatches(credential, id))) { ids.delete(id); entries.delete(id) }
       }
     })
-    const missing = enrichedDiscovered.filter(credential =>
+    const candidates = enrichedDiscovered.filter(credential =>
       this.matchesRegion(credential)
-      && !ownIds.has(traeAccountId(credential))
       && ![...tombstones].some(id => traeAccountIdMatches(credential, id)))
     const enrichedChanged = enrichedOwn.some((credential, index) => credential !== own[index])
-    if (missing.length === 0 && !enrichedChanged) return
+    const ownById = new Map(enrichedOwn.map(credential => [traeAccountId(credential), credential]))
+    const needsWrite = enrichedChanged || candidates.some(credential => {
+      const existing = ownById.get(traeAccountId(credential))
+      const canReplace = credential.source === 'desktop' && credential.refreshToken !== undefined
+      const newSession = existing !== undefined && (existing.refreshToken === undefined || credential.refreshToken !== existing.refreshToken)
+      return existing === undefined
+        || canReplace && newSession && credential.expiresAtMs > existing.expiresAtMs
+        || credential.uidFusionInfo !== undefined && JSON.stringify(credential.uidFusionInfo) !== JSON.stringify(existing.uidFusionInfo)
+    })
+    if (!needsWrite) return
     const ownPath = this.ownAuthPath()
     await withFileLock(ownPath, async () => {
       const existing = await this.readOwnForMerge(ownPath)
@@ -865,12 +965,26 @@ export class TraeCredentialStore {
         const incumbent = byId.get(id)
         if (incumbent === undefined || credential.expiresAtMs > incumbent.expiresAtMs) byId.set(id, credential)
       }
-      for (const credential of missing) {
+      for (const credential of candidates) {
         const id = traeAccountId(credential)
-        // Re-check under the lock: a concurrent refresh may have written the
-        // copy between the read above and this write.
-        if (byId.has(id)) continue
-        byId.set(id, { ...credential, source: 'dsh' })
+        const existing = byId.get(id)
+        const fusionChanged = credential.uidFusionInfo !== undefined
+          && JSON.stringify(credential.uidFusionInfo) !== JSON.stringify(existing?.uidFusionInfo)
+        if (existing === undefined) {
+          byId.set(id, { ...credential, source: 'dsh' })
+          continue
+        }
+        let next = existing
+        if (fusionChanged) next = { ...next, uidFusionInfo: credential.uidFusionInfo! }
+        const newSession = existing.refreshToken === undefined || credential.refreshToken !== existing.refreshToken
+        if (credential.source === 'desktop' && credential.refreshToken !== undefined && newSession && credential.expiresAtMs > existing.expiresAtMs) {
+          next = {
+            ...credential,
+            source: 'dsh',
+            ...credential.tenantId === undefined && existing.tenantId !== undefined ? { tenantId: existing.tenantId } : {},
+          }
+        }
+        if (next !== existing) byId.set(id, next)
       }
       await writeOwn(ownPath, [...byId.values()])
     })
@@ -1497,7 +1611,12 @@ export class TraeCredentialStore {
     // Tombstone BEFORE the next mirror can run: a delete that is not remembered
     // is a delete the next refresh undoes. The add happens under the tombstone
     // lock so it cannot be lost to a concurrent mirror's drop.
-    await this.updateTombstones(ids => { for (const id of aliases) ids.add(id) })
+    await this.updateTombstones((ids, entries) => {
+      for (const id of aliases) {
+        ids.add(id)
+        entries.set(id, Date.now())
+      }
+    })
     // If the id was this account's binding, forget it so `current()` falls back
     // to a real selection instead of pointing at a credential that is gone.
     if (this.accountId !== undefined && aliases.has(this.accountId)) {

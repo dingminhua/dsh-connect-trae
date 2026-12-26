@@ -1,5 +1,28 @@
 # Changelog
 
+## 4.20.2 (2026-12-26)
+
+### Fixes
+
+#### Trae CN 更新后 available_tool_list 少于 10 项触发 4011（PR #152 / issues #150、#153）
+
+Trae CN 2026-12-26 更新后，`create_agent_task` 对 `available_tool_list` 增加数量校验：
+真实 CN 账号对照中 0/9 项均返回 HTTP 403，10/16 项均返回 HTTP 200。现在保留真实
+DSH 工具的 `client_*` 名称，并用唯一槽位补足到 16 项；响应侧拒绝
+`__trae_client_tool_slot_*` 和任何未声明工具，避免占位名被当成可执行工具下发。
+真实账号使用 16 项 + echo MCP 工具正常返回 `echo` tool_call，未出现占位名调用。
+
+#### UID 融合后的旧墓碑不再永久屏蔽重新登录（issue #151）
+
+墓碑升级为 v2，保留 `ids` 兼容并记录 `entries[].recordedAtMs`。读到旧 v1 单别名墓碑，
+而当前融合凭证具有完整 old/new/business UID 别名族时，迁移清除该旧墓碑；完整别名墓碑
+仍保持阻止。清理 mtime 超过 60 秒且内容不是数字 PID 的孤儿墓碑锁，避免锁超时被静默
+吞掉。同一账号重新登录后，桌面凭据过期时间严格更新时替换插件旧副本；插件刷新得到
+的更久副本仍保留。
+
+验证：`pnpm run check` 136 个文件 / 1783 个测试通过；真实 CN 账号完成
+`available_tool_list` 0/9/10/16 项对照与 MCP 工具调用验证。
+
 ## 4.20.1 (2026-12-25)
 
 ### Fixes

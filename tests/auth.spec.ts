@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -196,6 +196,176 @@ describe('TraeCredentialStore', () => {
     await expect(store.deleteAccount(traeAccountId({ edition: 'cn', userId: 'demo-new-user' }))).resolves.toMatchObject({ deleted: true, stillSignedIn: false, signedOutApps: ['cn'] })
     expect(await readFile(desktop, 'utf8')).not.toContain('desktop-old')
     expect(await readFile(own, 'utf8')).not.toContain('own-old')
+  })
+
+  it('migrates a legacy single-alias tombstone that reappears after UID fusion', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted')
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(file, fusedStorage('fresh-desktop', Date.now() + 3_600_000, 'demo-old-user', uidFusionInfo))
+    await writeFile(deleted, JSON.stringify({ version: 1, ids: [traeAccountId({ edition: 'cn', userId: 'demo-new-user' })] }))
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    const accounts = await store.accounts()
+    expect(accounts).toHaveLength(1)
+    expect(accounts[0]?.id).toBe(traeAccountId({ edition: 'cn', userId: 'demo-new-user' }))
+    expect(await readFile(own, 'utf8')).toContain('fresh-desktop')
+  })
+
+  it('keeps a complete fused tombstone blocked', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted')
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(file, fusedStorage('fresh-desktop', Date.now() + 3_600_000, 'demo-old-user', uidFusionInfo))
+    await writeFile(deleted, JSON.stringify({ version: 1, ids: [
+      traeAccountId({ edition: 'cn', userId: 'demo-new-user' }),
+      traeAccountId({ edition: 'cn', userId: 'demo-old-user' }),
+    ] }))
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.accounts()).resolves.toHaveLength(0)
+  })
+
+  it('migrates an incomplete v2 tombstone that predates alias coverage', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted')
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(file, fusedStorage('fresh-desktop', Date.now() + 3_600_000, 'demo-old-user', uidFusionInfo))
+    await writeFile(deleted, JSON.stringify({ version: 2, ids: [traeAccountId({ edition: 'cn', userId: 'demo-new-user' })], entries: [] }))
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.accounts()).resolves.toHaveLength(1)
+  })
+
+  it('keeps a two-of-three legacy fused tombstone blocked', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted')
+    const uidFusionInfo = { businessUid: 'demo-business-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(file, fusedStorage('fresh-desktop', Date.now() + 3_600_000, 'demo-old-user', uidFusionInfo))
+    await writeFile(deleted, JSON.stringify({ version: 1, ids: [
+      traeAccountId({ edition: 'cn', userId: 'demo-new-user' }),
+      traeAccountId({ edition: 'cn', userId: 'demo-old-user' }),
+    ] }))
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.accounts()).resolves.toHaveLength(0)
+  })
+
+  it('keeps a recorded v2 tombstone blocked after fusion', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted')
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    const id = traeAccountId({ edition: 'cn', userId: 'demo-new-user' })
+    await writeFile(file, fusedStorage('fresh-desktop', Date.now() + 3_600_000, 'demo-old-user', uidFusionInfo))
+    await writeFile(deleted, JSON.stringify({ version: 2, ids: [id], entries: [{ id, recordedAtMs: Date.now() }] }))
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.accounts()).resolves.toHaveLength(0)
+  })
+
+  it('records a fresh deletion time when an entry-zero tombstone is explicitly deleted again', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted')
+    const id = traeAccountId({ edition: 'cn', userId: 'demo-new-user' })
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'own-new', userId: 'demo-new-user', host: 'https://api.trae.cn', expiresAtMs: Date.now() + 3_600_000, edition: 'cn', source: 'dsh',
+    }] }))
+    await writeFile(deleted, JSON.stringify({ version: 2, ids: [id], entries: [{ id, recordedAtMs: 0 }] }))
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await store.deleteAccount(id)
+    const document = JSON.parse(await readFile(deleted, 'utf8')) as { entries: Array<{ id: string; recordedAtMs: number }> }
+    expect(document.entries.find(entry => entry.id === id)?.recordedAtMs).toBeGreaterThan(0)
+    const uidFusionInfo = { businessUid: 'demo-new-user', oldUid: 'demo-old-user', newUid: 'demo-new-user', businessStatus: 3 }
+    await writeFile(file, fusedStorage('fresh-desktop', Date.now() + 3_600_000, 'demo-old-user', uidFusionInfo))
+    await expect(store.accounts()).resolves.toHaveLength(0)
+  })
+
+  it('cleans an orphan empty tombstone lock before writing', async () => {
+    const dir = await temp(); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted'); const lock = `${deleted}.lock`
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'own-a', userId: 'user-a', host: 'https://api.trae.cn', expiresAtMs: Date.now() + 3_600_000, edition: 'cn', source: 'dsh',
+    }] }))
+    await writeFile(lock, '')
+    const old = new Date(Date.now() - 120_000)
+    await utimes(lock, old, old)
+    const store = new TraeCredentialStore({ storagePath: join(dir, 'missing.json'), edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.deleteAccount(traeAccountId({ edition: 'cn', userId: 'user-a' }))).resolves.toMatchObject({ deleted: true, hadCopy: true })
+    expect(JSON.parse(await readFile(deleted, 'utf8')).ids).toContain(traeAccountId({ edition: 'cn', userId: 'user-a' }))
+  })
+
+  it('recovers a stale dead cleanup claim and writes the tombstone', async () => {
+    const dir = await temp(); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted'); const lock = `${deleted}.lock`; const claim = `${lock}.cleanup`
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'own-a', userId: 'user-a', host: 'https://api.trae.cn', expiresAtMs: Date.now() + 3_600_000, edition: 'cn', source: 'dsh',
+    }] }))
+    await writeFile(lock, '')
+    await writeFile(claim, '999999:stale')
+    const old = new Date(Date.now() - 120_000)
+    await utimes(lock, old, old); await utimes(claim, old, old)
+    const store = new TraeCredentialStore({ storagePath: join(dir, 'missing.json'), edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await store.deleteAccount(traeAccountId({ edition: 'cn', userId: 'user-a' }))
+    expect(JSON.parse(await readFile(deleted, 'utf8')).ids).toContain(traeAccountId({ edition: 'cn', userId: 'user-a' }))
+    await expect(stat(claim)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('does not remove an old numeric lock held by a live pid', async () => {
+    const dir = await temp(); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted'); const lock = `${deleted}.lock`
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'own-a', userId: 'user-a', host: 'https://api.trae.cn', expiresAtMs: Date.now() + 3_600_000, edition: 'cn', source: 'dsh',
+    }] }))
+    await writeFile(lock, `${process.pid}\n`)
+    const old = new Date(Date.now() - 120_000)
+    await utimes(lock, old, old)
+    const store = new TraeCredentialStore({ storagePath: join(dir, 'missing.json'), edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await store.deleteAccount(traeAccountId({ edition: 'cn', userId: 'user-a' }))
+    expect(await readFile(lock, 'utf8')).toBe(`${process.pid}\n`)
+    await expect(stat(deleted)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('leaves a fresh cleanup claim untouched', async () => {
+    const dir = await temp(); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted'); const lock = `${deleted}.lock`; const claim = `${lock}.cleanup`
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'own-a', userId: 'user-a', host: 'https://api.trae.cn', expiresAtMs: Date.now() + 3_600_000, edition: 'cn', source: 'dsh',
+    }] }))
+    await writeFile(lock, '')
+    await writeFile(claim, `${process.pid}:fresh`)
+    const old = new Date(Date.now() - 120_000)
+    await utimes(lock, old, old)
+    const store = new TraeCredentialStore({ storagePath: join(dir, 'missing.json'), edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await store.deleteAccount(traeAccountId({ edition: 'cn', userId: 'user-a' }))
+    expect(await readFile(claim, 'utf8')).toBe(`${process.pid}:fresh`)
+    await expect(stat(deleted)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('replaces an older own copy when the same desktop account signs in again', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json')
+    await writeFile(file, storage('fresh-desktop', Date.now() + 7_200_000, undefined, 'same-user'))
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'stale-own', userId: 'same-user', host: 'https://api.trae.cn', expiresAtMs: Date.now() + 3_600_000, edition: 'cn', source: 'dsh',
+    }] }))
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await store.accounts()
+    expect(await readFile(own, 'utf8')).toContain('fresh-desktop')
+    expect(await readFile(own, 'utf8')).not.toContain('stale-own')
+  })
+
+  it('replaces an older own session when desktop carries a different refresh token', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json')
+    const document = JSON.parse(storage('new-desktop-session', Date.now() + 7_200_000, undefined, 'same-user')) as Record<string, string>
+    const auth = JSON.parse(document[TRAE_AUTH_STORAGE_KEY]!) as Record<string, unknown>
+    document[TRAE_AUTH_STORAGE_KEY] = JSON.stringify({ ...auth, refreshToken: 'new-refresh' })
+    await writeFile(file, JSON.stringify(document))
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'old-own-session', refreshToken: 'old-refresh', userId: 'same-user', host: 'https://api.trae.cn',
+      expiresAtMs: Date.now() + 3_600_000, edition: 'cn', source: 'dsh',
+    }] }))
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await store.accounts()
+    const persisted = JSON.parse(await readFile(own, 'utf8')) as { credentials: Array<{ accessToken: string; refreshToken?: string }> }
+    expect(persisted.credentials[0]).toMatchObject({ accessToken: 'new-desktop-session', refreshToken: 'new-refresh' })
+  })
+
+  it('does not replace an own refreshable copy with a CLI-only session', async () => {
+    const dir = await temp(); const cli = join(dir, 'trae-jwt-token'); const own = join(dir, 'own.json')
+    await writeFile(cli, cliJwtContent('same-user', Math.floor((Date.now() + 7_200_000) / 1000)))
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'own-refreshable', refreshToken: 'demo-refresh', userId: 'same-user', host: 'https://api.trae.cn',
+      expiresAtMs: Date.now() + 3_600_000, edition: 'cn', source: 'dsh',
+    }] }))
+    const store = new TraeCredentialStore({ ownPath: own, refresh: async () => { throw new Error('unused') } })
+    store.candidates = () => [{ edition: 'cn', path: cli, source: 'cli' }]
+    await store.accounts()
+    const persisted = JSON.parse(await readFile(own, 'utf8')) as { credentials: Array<{ accessToken: string; refreshToken?: string }> }
+    expect(persisted.credentials[0]).toMatchObject({ accessToken: 'own-refreshable', refreshToken: 'demo-refresh' })
   })
 
   it('still keeps the desktop copy when IT is the fresher one', async () => {
@@ -396,7 +566,8 @@ describe('TraeCredentialStore', () => {
     expect(id).toBeDefined()
     // The merged view prefers whichever token is fresher — here the app's.
     await expect(store.credentialOf(id ?? '')).resolves.toMatchObject({ accessToken: 'from-app' })
-    // Handing the credential out reads the plugin's own copy instead.
+    // Same refresh token means the same session: the mirror keeps the owned
+    // copy, and export reads that copy rather than the live app file.
     await expect(store.copyOf(id ?? '')).resolves.toMatchObject({ accessToken: 'copy-token', source: 'dsh' })
     await expect(store.copyOf('unknown-id')).resolves.toBeUndefined()
     await expect(store.copyOf('')).resolves.toBeUndefined()

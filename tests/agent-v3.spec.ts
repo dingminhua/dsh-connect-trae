@@ -174,7 +174,17 @@ describe('agent-v3 request body', () => {
     expect(servers[0]?.tools[0]?.name).toBe('echo')
     expect(servers[0]?.tools[0]?.full_label).toBe('client_echo')
     expect(body['mcp_tool_name']).toEqual({ client: ['echo'] })
-    expect(body['available_tool_list']).toEqual([])
+    expect(body['available_tool_list']).toEqual([
+      'client_echo',
+      ...Array.from({ length: 15 }, (_, index) => `__trae_client_tool_slot_${index + 1}`),
+    ])
+  })
+
+  it('pads available_tool_list when no MCP tools are declared', () => {
+    const body = buildAgentV3TaskBody({ model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }] }, 'deepseek-v4.1-flash', credential, identity)
+    expect(body['available_tool_list']).toEqual(Array.from({ length: 16 }, (_, index) => `__trae_client_tool_slot_${index}`))
+    expect(body['mcp_tool_list']).toEqual([])
+    expect(body['mcp_tool_name']).toEqual({})
   })
 
   it('normalises draft-3 tool schemas before sending them to agent-v3', () => {
@@ -331,6 +341,24 @@ describe('agent-v3 through TraeSoloBridge', () => {
     expect(text).toContain('"name":"echo"')
     expect(text).toContain('"arguments":"{\\"text\\":\\"hello\\"}"')
     expect(text).toContain('"finish_reason":"tool_calls"')
+  })
+
+  it('drops placeholder and undeclared tool calls instead of executing them', async () => {
+    const { fetchImpl } = recordingFetch(() => agentV3Response([
+      agentV3Event('thought', { thought: 'pong' }),
+      agentV3Event('tool_call', { toolcall_id: 'call-slot', tool_name: '__trae_client_tool_slot_0', arguments: '{}' }),
+      agentV3Event('tool_call', { toolcall_id: 'call-unknown', tool_name: 'not_declared', arguments: '{}' }),
+      agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true }),
+    ]))
+    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }], tools: [echoTool],
+    }))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const text = await result.response.text()
+    expect(text).not.toContain('tool_calls')
+    expect(text).not.toContain('__trae_client_tool_slot')
+    expect(text).not.toContain('not_declared')
   })
 
   it('keeps the upstream 4011 classification across the bridge', async () => {

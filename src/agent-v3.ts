@@ -47,6 +47,8 @@ const TRAE_AGENT_V3_DEFAULT_BASE_KEY_HEX = '6195f24ca4d430f8a4833de7db8dac37d148
 const TRAE_AGENT_V3_FALLBACK_VERSION = '3.4.38'
 const HISTORICAL_IMAGE_PLACEHOLDER = '[历史图片（早前轮次已发过，本轮未重新附上）]'
 const AVAILABLE_TERMINAL_TEXT = '<available_terminal>\nNo available terminals. Running command will automatically create a new terminal.\n</available_terminal>'
+/** Trae CN 2026-12-26 rejects short available_tool_list values with 4011. */
+const AGENT_V3_AVAILABLE_TOOL_SLOTS = 16
 
 const SYSTEM_ROLES = new Set(['system', 'developer'])
 const TEXT_PART_TYPES = new Set(['text', 'input_text', 'output_text'])
@@ -655,10 +657,16 @@ function toolSpecsOf(payload: Record<string, unknown>): AgentV3ToolInfo {
     }],
     names: { client: names },
     allowed: new Set(names),
-    // The reference transport declares tools only through mcp_tool_list /
-    // mcp_tool_name; available_tool_list stays empty.
-    available: [],
+    // Real DSH tools are advertised here as client_<name>; the request builder
+    // pads the list only when the updated CN gateway requires more slots.
+    available: names.map(name => `client_${name}`),
   }
+}
+
+function availableToolListForUpstream(available: readonly string[]): string[] {
+  const names = [...new Set(available.map(name => name.trim()).filter(name => name !== ''))]
+  const length = Math.max(AGENT_V3_AVAILABLE_TOOL_SLOTS, names.length)
+  return Array.from({ length }, (_, index) => names[index] ?? `__trae_client_tool_slot_${index}`)
 }
 
 function firstUserBasis(messages: readonly unknown[], scope: string): string {
@@ -874,7 +882,7 @@ export function buildAgentV3TaskBody(
     },
     history_id_list: [],
     missing_history: null,
-    available_tool_list: toolInfo.available,
+    available_tool_list: availableToolListForUpstream(toolInfo.available),
     mcp_tool_list: toolInfo.servers,
     mcp_tool_name: toolInfo.names,
     render_context: {
@@ -1036,6 +1044,7 @@ function unwrapToolCall(
   allowedNames: ReadonlySet<string>,
 ): { name: string, args: Record<string, unknown> } {
   let name = toolName.trim()
+  if (name.startsWith('__trae_client_tool_slot_')) return { name: '', args }
   if (!allowedNames.has(name) && name.startsWith('client_') && allowedNames.has(name.slice(7))) {
     name = name.slice(7)
   }
@@ -1055,10 +1064,10 @@ function unwrapToolCall(
         }
       }
       const innerRecord = asRecord(innerArgs) ?? {}
-      return { name: innerName, args: innerRecord }
+      return allowedNames.has(innerName) ? { name: innerName, args: innerRecord } : { name: '', args: innerRecord }
     }
   }
-  return { name, args }
+  return allowedNames.has(name) ? { name, args } : { name: '', args }
 }
 
 function mergeUsage(target: Record<string, unknown>, data: unknown): void {
