@@ -61,7 +61,7 @@ export class AgentV3ImageError extends Error {
   }
 }
 
-interface AgentV3ImageSource {
+export interface AgentV3ImageSource {
   bytes?: Uint8Array
   mime: string
 }
@@ -116,9 +116,9 @@ interface AgentV3ToolSlot {
   fragments: unknown[]
 }
 
-interface AgentV3ClientOptions {
+export interface AgentV3ClientOptions {
   credential(): Promise<TraeCredential>
-  identity(): Promise<TraeIdentity>
+  identity(credential?: TraeCredential): Promise<TraeIdentity>
   route?: 'solo' | 'enterprise'
   log?: (message: string, detail?: unknown) => void
 }
@@ -262,7 +262,7 @@ function sniffImageMime(bytes: Uint8Array): string | undefined {
 }
 
 /** Only the trailing consecutive user-message segment belongs to this turn. */
-function currentTurnImages(messages: readonly unknown[]): AgentV3ImageSource[] {
+export function currentTurnImages(messages: readonly unknown[]): AgentV3ImageSource[] {
   let turnStart = messages.length
   const last = asRecord(messages[messages.length - 1])
   if (last !== undefined && asString(last['role']).trim().toLowerCase() === 'user') {
@@ -356,7 +356,7 @@ function overrideResourceId(value: unknown): string {
   return ''
 }
 
-async function uploadAgentV3Image(
+export async function uploadAgentV3Image(
   client: TraeAgentV3Client,
   credential: TraeCredential,
   identity: TraeIdentity,
@@ -599,6 +599,8 @@ function flattenMessagesForAgentV3(messages: readonly unknown[]): AgentV3Flatten
 
 /** Convert OpenAI tools into agent-v3's MCP tool declaration. */
 function toolSpecsOf(payload: Record<string, unknown>): AgentV3ToolInfo {
+  // Even with NO caller tools the body must carry >= 10 available_tool_list
+  // entries; an empty list is refused with 4011 [U002] (measured).
   const empty = (): AgentV3ToolInfo => ({ servers: [], names: {}, allowed: new Set<string>(), available: [] })
   const tools = payload['tools']
   const choice = payload['tool_choice']
@@ -965,6 +967,11 @@ export function buildAgentV3Headers(
     'X-Request-Pin': pin,
     'X-Requested-At': requestedAt,
     'X-Requested-At-Ms': String(nowMs),
+    // Admission headers: since 2026-12-26 the CN agent-v3 gateway rejects
+    // requests missing X-Helios or X-Medusa with 403 4011 access_rejected
+    // [U002] (measured: both present -> HTTP 200; either missing -> 403).
+    'X-Helios': '1',
+    'X-Medusa': '1',
   }
 }
 
@@ -1408,7 +1415,7 @@ export async function runTraeAgentV3Chat(
 
   let identity: TraeIdentity
   try {
-    identity = await options.identity()
+    identity = await options.identity(credential)
   } catch (error) {
     return {
       ok: false,
@@ -1478,6 +1485,15 @@ export async function runTraeAgentV3Chat(
       model: requested,
       body: text,
     })
+    // HTTP 403 + 4011/access_rejected [U002] is an account/route-level refusal
+    // of the agent-v3 channel, not an expired login: on a live tenant CN
+    // account, directory, credits, check-in and device-bound refresh all
+    // succeed while create_agent_task AND llm_utils_chat both answer 403/4011
+    // across header/body/version variants. Returning `undefined` hands the
+    // request to the legacy SOLO transport in `TraeSoloUpstreamClient`, which
+    // is the only remaining route this credential can use. A genuine 429/soft
+    // rate remains a failure result (no replay).
+    if (classified.kind === 'soft_rate' && /4011|access_rejected/i.test(text)) return undefined
     return {
       ok: false,
       status: classified.status,

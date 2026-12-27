@@ -10,6 +10,7 @@
 | --- | --- | --- | --- |
 | `dsh-trae-api` | <https://github.com/Wang-JQ77/dsh-trae-api> | Trae 上游协议（认证、会话、模型目录）的参考与失败样本分析（见 `docs/ANALYSIS.md`、`docs/ANALYSIS_CONCLUSION.md`、`docs/SOLO_ROUTE_DECISION.md`） | MIT |
 | `trae2api-hub` | <https://github.com/shuishuipingan/trae2api-hub> | CN agent-v3 `create_agent_task` 的公开协议实测记录（issue #35）与实现；`src/agent-v3.ts` 为其 TypeScript 适配/移植 | MIT |
+| `magpie-community/plugins`（`@magpie-community/opencode-trae-auth`） | <https://github.com/magpie-community/plugins>（`packages/trae`） | Trae CN agent-v5 `POST /api/agent/v5/generate` 的请求体模板、加密请求头字段与 ToolSearch / DeferExecuteTool 内部续轮协议；`src/agent-v5.ts` 与 `src/agent-v5-template.ts` 为其 TypeScript 适配 | MIT |
 | `laojichao/trae-local-api` | <https://github.com/laojichao/trae-local-api> | `dsh-trae-api` 的直接上游，仅作为 Trae 协议调研线索，本项目未复用其代码（见 `docs/SOLO_ROUTE_DECISION.md`） | 未声明（保留所有权利） |
 
 ## 合规说明
@@ -23,6 +24,28 @@
 ## trae2api-hub MIT License
 
 Copyright (c) 2026 Trae2API-Hub contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## magpie-community/plugins MIT License
+
+Copyright (c) 2026 magpie-community contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

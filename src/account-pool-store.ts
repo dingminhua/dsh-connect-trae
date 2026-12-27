@@ -26,7 +26,7 @@ import { join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { resolveDshHome as resolveHome } from '@deepseek-ai/dsh-home-paths'
 import { parseUpstreamResetAt } from './reset-time.ts'
-import type { TraePoolProbe, TraePoolProbeSource } from './account-pool.ts'
+import { healPoolProbe, type TraePoolProbe, type TraePoolProbeSource } from './account-pool.ts'
 import type { TraePanel } from './region.ts'
 
 /** On-disk format version; readers reject anything else. */
@@ -137,11 +137,12 @@ export async function readTraePoolProbes(
   if (document.version !== STORE_FORMAT_VERSION) return {}
   if (typeof document.probes !== 'object' || document.probes === null) return {}
   const probes: Record<string, TraePoolProbe> = {}
+  const nowMs = Date.now()
   for (const [accountId, probe] of Object.entries(document.probes)) {
     if (accountId === '' || !isProbe(probe)) continue
     const retryAtMs = retryAtMsOf(probe)
     const source = knownProbeSource(probe.source)
-    probes[accountId] = {
+    const healed = healPoolProbe({
       outcome: probe.outcome,
       atMs: probe.atMs,
       ...source === undefined ? {} : { source },
@@ -149,7 +150,8 @@ export async function readTraePoolProbes(
       ...probe.message === undefined ? {} : { message: probe.message },
       ...probe.accountName === undefined ? {} : { accountName: probe.accountName },
       ...probe.modelId === undefined ? {} : { modelId: probe.modelId },
-    }
+    }, nowMs)
+    probes[accountId] = healed
   }
   return probes
 }
@@ -243,7 +245,8 @@ export async function writeTraePoolProbes(
       const existing = await readTraePoolProbes(panel)
       const merged: Record<string, TraePoolProbe> = { ...existing }
       for (const [accountId, update] of Object.entries(updates)) {
-        merged[accountId] = mergePoolProbe(existing[accountId], update)
+        const safeUpdate = healPoolProbe(update, update.atMs)
+        merged[accountId] = healPoolProbe(mergePoolProbe(existing[accountId], safeUpdate), Date.now())
       }
       const document: PoolDocument = {
         version: STORE_FORMAT_VERSION,
