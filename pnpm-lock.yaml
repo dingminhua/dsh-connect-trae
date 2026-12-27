@@ -54,8 +54,8 @@ importers:
         specifier: 3.19.0
         version: 3.19.0
       '@earendil-works/pi-ai':
-        specifier: 1.9.0
-        version: 1.9.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.21.3)(zod@4.6.6)
+        specifier: 1.12.0
+        version: 1.12.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.21.3)(zod@4.6.6)
       '@testing-library/dom':
         specifier: ^10.4.2
         version: 10.4.2
@@ -468,17 +468,17 @@ packages:
   '@deepseek-ai/schemastery@3.19.0':
     resolution: {integrity: sha512-bDXoYQa7ghAhmdYD5VPlzKxEzJV/aKkz5l4V5h1u06z8GAPN1ROewSjvR9WiXhpa52E9fng8lpH5QdCRIQgnyQ==}
 
-  '@earendil-works/pi-ai@1.9.0':
-    resolution: {integrity: sha512-9KCbKoXv6a79bButLXfH0qShNkpVo1H4HSJYt2vd1jTvi8UZUb9TpCozy9kydn+JbAKW2e6QJ5LCF0veyPzdqQ==}
+  '@earendil-works/pi-ai@1.12.0':
+    resolution: {integrity: sha512-JaQvaX24cTrreTFmMI9MvU2ISXCHlUe+S5NYRLhdjXkwpUEwUF8JWhNig3bqcZmQqWVj5Mvx+hMqkeWL28zSMw==}
     engines: {node: '>=22.19.0'}
     hasBin: true
 
-  '@earendil-works/pi-schema@1.9.0':
-    resolution: {integrity: sha512-KKYboNWHuV0X47B5vSI+/L5Z00xvw+Qv/GEMX+LwzDhPyZSA2uViW5Up8w9iNn6qysmcPkvsSF9owNOWMNpojw==}
+  '@earendil-works/pi-schema@1.12.0':
+    resolution: {integrity: sha512-S2EtyTUr3yatxbGNEOebOCQz7hY9UaRK7xps6Zmn00J2RYrkjejaqGWOxQRTMYOBWvn4HU0DGuT2JlPrS9IN6g==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-telemetry@1.9.0':
-    resolution: {integrity: sha512-MJgw21PLcXRl2Gu1zLSgIY8zJIBum78+K548+qY5TIXuFDjrIk9IyMiLksbpGrA0sit94RFPASUClf8QSHRhwA==}
+  '@earendil-works/pi-telemetry@1.12.0':
+    resolution: {integrity: sha512-URzs3Soo/BSWxmqT4A+TsrLGwnI7IzD6PQaNinovlsdeHbtrWq904gLtaEQkhqG1z0QSpBTa0lPUfuFhFjPEFw==}
     engines: {node: '>=22.19.0'}
 
   '@eslint-community/regexpp@4.12.2':
@@ -2309,7 +2309,7 @@ snapshots:
       '@deepseek-ai/dsh-timeout': 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)
       '@deepseek-ai/dsh-util-values': 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)
       '@deepseek-ai/schemastery': 3.19.0
-      '@earendil-works/pi-ai': 1.9.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.21.3)(zod@4.6.6)
+      '@earendil-works/pi-ai': 1.12.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.21.3)(zod@4.6.6)
     optionalDependencies:
       '@deepseek-ai/cordis-plugin-loader': 1.2.0(@deepseek-ai/cordis@4.2.0)(node-addon-require-builtin@0.1.10)
     transitivePeerDependencies:
@@ -2408,13 +2408,13 @@ snapshots:
       '@deepseek-ai/cosmokit': 1.9.0
       '@standard-schema/spec': 1.1.0
 
-  '@earendil-works/pi-ai@1.9.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.21.3)(zod@4.6.6)':
+  '@earendil-works/pi-ai@1.12.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.21.3)(zod@4.6.6)':
     dependencies:
       '@anthropic-ai/sdk': 0.129.0(zod@4.6.6)
       '@aws-sdk/client-bedrock-runtime': 3.1127.0
       '@aws-sdk/credential-provider-node': 3.972.82
-      '@earendil-works/pi-schema': 1.9.0
-      '@earendil-works/pi-telemetry': 1.9.0
+      '@earendil-works/pi-schema': 1.12.0
+      '@earendil-works/pi-telemetry': 1.12.0
       '@google/genai': 3.6.1
       '@smithy/node-http-handler': 4.12.1
       http-proxy-agent: 9.1.0
@@ -2434,9 +2434,9 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-schema@1.9.0': {}
+  '@earendil-works/pi-schema@1.12.0': {}
 
-  '@earendil-works/pi-telemetry@1.9.0': {}
+  '@earendil-works/pi-telemetry@1.12.0': {}
 
   '@eslint-community/regexpp@4.12.2': {}
 
