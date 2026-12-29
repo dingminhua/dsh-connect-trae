@@ -75,6 +75,8 @@ export interface TraePoolRowClaim {
   disabled: boolean
   title?: string
   busy: boolean
+  /** Inline reason the per-account status read failed; never a dead mystery button. */
+  statusError?: string
   /**
    * Whether the click can still do anything. False once the account is paid or
    * this machine spent the day's claim: the row then shows the state alone,
@@ -1302,6 +1304,7 @@ function MemberRow({ account, models, rows, checked, onToggle, onTest, t, disabl
             : checkin ? t('row.poolCheckedIn')
               : device === true || deviceClaimed ? t('row.poolDeviceUsed') : t('row.poolNotCheckedIn')}
         </span>
+        {claim?.statusError === undefined ? null : <span className="dsm-trae-pool-checkin-error" role="status">{claim.statusError}</span>}
         {/* Only an ACTION belongs here. Once this account is claimed — or this
             machine already spent the day's check-in — a greyed "already
             claimed" button is a dead control repeating the line above it. */}

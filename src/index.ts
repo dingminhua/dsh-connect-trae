@@ -68,8 +68,8 @@ import { MAX_PROBE_INPUT_TOKENS, probeBody, probeModelsSequentially, probeOneMod
 import { TraeUsageClient } from './usage.ts'
 import { registerTraeUsageRoute, toCheckin, toCredits, type TraePoolCheckinState, type TraePoolDeps } from './web-status.ts'
 import type { TraePoolPreferences, TraeRefreshIntervalMinutes } from './status-paths.ts'
-import { poolAutoSelectionEnabled, billableMembers, effectiveMembersOf, pickAccount, poolCreditsOf, poolKeyOfPanel, rankPool, resolveTargetModel } from './account-pool.ts'
-import type { TraePoolCredits, TraePoolMember, TraePoolOutcome, TraePoolProbe } from './account-pool.ts'
+import { poolAutoSelectionEnabled, billableMembers, effectiveMembersOf, pickAccount, poolCreditsOf, poolKeyOfPanel, poolOutcomeForFailure, rankPool, resolveTargetModel } from './account-pool.ts'
+import type { TraePoolCredits, TraePoolMember, TraePoolProbe } from './account-pool.ts'
 import { checkinAllAccounts, probeUpdatesOf, testAllAccounts, type TraePoolRunnerDeps } from './account-pool-run.ts'
 import type { TraePoolCheckinRow, TraePoolTestRow } from './account-pool-run.ts'
 import { dropTraePoolProbe, readTraePoolProbes, writeTraePoolProbes } from './account-pool-store.ts'
@@ -769,30 +769,6 @@ const CHECKIN_BUSY_RETRY_GAP_MS = 5_000
 const CHECKIN_CACHE_MS = 10 * 60_000
 
 /**
- * What ONE failed real request means for the account that served it (issue #44).
- *
- * The shim only reports account-scoped kinds here, so this table never has to
- * interpret `not_found` (a model the account cannot see) or `client` (our own bad
- * body) — both would exclude a healthy account for good over something that is
- * not about the account at all.
- *
- * `credential-rejected` is the one permanent entry, and deliberately so: a 401
- * from the chat gateway means the stored token cannot be refreshed into one that
- * works, and the honest recovery is a re-login (which the card offers), not a
- * silent retry every half hour.
- */
-const POOL_OUTCOME_BY_KIND: Readonly<Record<TraeUpstreamErrorKind, TraePoolOutcome>> = {
-  authentication: 'credential-rejected',
-  hard_credit: 'out-of-credit',
-  soft_rate: 'rate-limited',
-  server: 'unavailable',
-  not_found: 'not-found',
-  client: 'failed',
-  unsupported: 'failed',
-  unconfigured: 'failed',
-}
-
-/**
  * One region's complete runtime stack: its own credential store, model
  * catalog, wire map, upstream clients, and loopback shim. The two regions are
  * fully parallel provider stacks, so a domestic and an international account
@@ -1223,12 +1199,12 @@ export function apply(ctx: Context, config: Config): void {
        * (`deepseek-v4.1-flash-economic-ark`, vs `deepseek-v4.1-flash-ark` for
        * the plain id) is how issue #46's report was confirmed.
        *
-       * UNION, never replace, and never a fallback candidate. The primary is
-       * the richer host — 19 of its ids are absent from the tenant answer,
-       * including the `deepseek-v4.1-flash` the reporter has saved — so
-       * replacing it would trade one missing model for nineteen. And a
-       * candidate base cannot work at all: the base loop returns on the first
-       * host that answers, and the primary always answers.
+        * UNION, never replace. The primary is the richer host — 19 of its ids
+        * are absent from the tenant answer, including the
+        * `deepseek-v4.1-flash` the reporter has saved — so replacing it would
+        * trade one missing model for nineteen. A tenant host is also a fallback
+        * when every consumer host fails (issue #164), but a healthy consumer
+        * answer still unions the tenant rows instead of replacing them.
        *
        * Gated on a tenant pool being bindable here (an enterprise panel, or a
        * consumer panel under `DSH_TRAE_TENANT_IN_CONSUMER`). A personal
@@ -1251,9 +1227,11 @@ export function apply(ctx: Context, config: Config): void {
        * asking a `cn` host, which the old `DSH_TRAE_TENANT_IN_CONSUMER` gate on
        * its own did not.
        *
-       * Providing the host unconditionally is therefore safe: a personal
-       * credential and an `ai` credential both skip it before any request is
-       * made, so neither pays for a pool it cannot use.
+        * Providing the host unconditionally is therefore safe: a personal
+        * credential and an `ai` credential both skip it before any request is
+        * made. A tenant credential may use it as a fallback when the consumer
+        * directory fails (issue #164), then still unions it after a healthy
+        * consumer answer (issue #46).
        */
       unionBaseUrls: [`${TRAE_ENTERPRISE_HOST}/api/remote/v1`],
       unionRegion: 'cn' as const,
@@ -1988,7 +1966,7 @@ export function apply(ctx: Context, config: Config): void {
     kind: TraeUpstreamErrorKind,
     message: string,
   ): Promise<void> {
-    const outcome = POOL_OUTCOME_BY_KIND[kind]
+    const outcome = poolOutcomeForFailure(kind, message)
     if (outcome === undefined) return
     await writeTraePoolProbes(poolKeyOfPanel(panel), {
       [accountId]: { outcome, atMs: Date.now(), source: 'live-request', message: `${kind}: ${message}` },

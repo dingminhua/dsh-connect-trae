@@ -483,11 +483,12 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
   /**
    * Per-account status (check-in / balances / subscription) shown in each row of
    * the account table, keyed by region then account id. Loaded per account via
-   * `TRAE_ACCOUNT_STATUS_PATH` once the table is shown; a row that failed to
-   * load (or that has not been read yet) simply renders without its figure,
-   * exactly as the composer table treats a missing balance.
+   * `TRAE_ACCOUNT_STATUS_PATH` once the table is shown. A failed read is kept
+   * separately so the row can explain the missing figure instead of presenting
+   * an unexplained disabled check-in control.
    */
   const [accountStatusByRegion, setAccountStatusByRegion] = useState<Record<TraePanel, Record<string, TraeWebAccountState>>>({ cn: {}, enterprise: {}, ai: {} })
+  const [accountStatusErrorByRegion, setAccountStatusErrorByRegion] = useState<Record<TraePanel, Record<string, string>>>({ cn: {}, enterprise: {}, ai: {} })
   /** Which account row is claiming right now, so only its button spins. */
   const [claimingFor, setClaimingFor] = useState<string | undefined>(undefined)
   /**
@@ -1078,17 +1079,24 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
    */
   const loadAccountStatus = async (accountId: string, region: TraePanel = activeRegion): Promise<TraeWebAccountState | undefined> => {
     try {
+      if (mounted.current) setAccountStatusErrorByRegion(prev => ({ ...prev, [region]: { ...prev[region], [accountId]: '' } }))
       const url = `${withTraeRegion(TRAE_ACCOUNT_STATUS_PATH, region)}&accountId=${encodeURIComponent(accountId)}`
       const response = await fetch(resolveRequestUrl(url), { headers: { accept: 'application/json' }, credentials: 'same-origin' })
       const body = await response.json().catch(() => ({})) as (TraeWebAccountState & { error?: string })
       if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
       if (mounted.current) {
         setAccountStatusByRegion(prev => ({ ...prev, [region]: { ...prev[region], [accountId]: body } }))
+        setAccountStatusErrorByRegion(prev => ({ ...prev, [region]: { ...prev[region], [accountId]: '' } }))
       }
       return body
-    } catch {
-      // A row that fails to load keeps its seat without a figure — the account
-      // is still switchable, and the failure is not worth an error banner.
+    } catch (error: unknown) {
+      // Keep the account switchable, but do not turn a failed status read into a
+      // permanent unexplained disabled button. The row shows the reason;
+      // reopening the card or a later account action can reload it.
+      if (mounted.current) {
+        const message = error instanceof Error ? error.message : t('row.requestFailed')
+        setAccountStatusErrorByRegion(prev => ({ ...prev, [region]: { ...prev[region], [accountId]: t('row.checkinStatusError', { message }) } }))
+      }
       return undefined
     }
   }
@@ -1213,7 +1221,8 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
     if (!open || !activeRegionOn || status.status !== 'signed-in' || status.accounts.length === 0) return
     const accountsKey = status.accounts.map(account => account.id).join('\u0000')
     const loadedIds = accountStatusByRegion[activeRegion]
-    const todo = status.accounts.filter(account => loadedIds[account.id] === undefined)
+    const failedIds = accountStatusErrorByRegion[activeRegion]
+    const todo = status.accounts.filter(account => loadedIds[account.id] === undefined && failedIds[account.id] === undefined)
     if (todo.length === 0) return
     for (const account of todo) void loadAccountStatus(account.id, activeRegion)
     // `accountsKey` is the identity of the roster being shown: every load lands
@@ -1221,7 +1230,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
     // `todo.length === 0` early return — so the loop converges after one pass.
     // `loadAccountStatus` is recreated per render but is only used when `todo`
     // is non-empty, so it is deliberately excluded from the dependency list.
-  }, [open, activeRegionOn, status, accountStatusByRegion]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, activeRegionOn, status, accountStatusByRegion, accountStatusErrorByRegion]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * Switch one region's provider off or on (issue #11). The write carries the
@@ -1906,20 +1915,21 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
     ...status.status === 'signed-in' && status.pool !== undefined ? { poolAccounts: status.pool.accounts } : {},
   })
 
-  const claimViewOf = (accountId: string, state: TraeWebAccountState | undefined): { label: string; title: string; disabled: boolean; busy: boolean; claimable: boolean; settled: 'claimed' | 'device' | undefined } => {
+  const claimViewOf = (accountId: string, state: TraeWebAccountState | undefined, statusError?: string): { label: string; title: string; disabled: boolean; busy: boolean; claimable: boolean; settled: 'claimed' | 'device' | undefined; statusError?: string } => {
     const checkin = state?.checkin
     const reward = checkin === undefined ? undefined : formatNumber(checkin.credits)
     const claimed = checkin?.checkedIn === true
     const deviceSpent = deviceClaimedToday
     const spending = claimingFor === accountId
-    const usable = checkin !== undefined && checkin.enabled
-    const title = reward === undefined || !usable
+    const hasStatusError = statusError !== undefined && statusError !== ''
+    const usable = checkin !== undefined && checkin.enabled && !hasStatusError
+    const title = hasStatusError ? statusError : (reward === undefined || !usable
       ? t('row.checkinDisabled')
       : deviceSpent && !claimed
         ? t('row.checkinDeviceSpent')
         : claimed
           ? t('row.checkinClaimed')
-          : t('row.checkinReward', { reward })
+          : t('row.checkinReward', { reward }))
     return {
       label: spending
         ? t('row.checkinClaiming')
@@ -1933,15 +1943,16 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
               ? t('row.checkinClaim')
               : t('row.checkinClaimWith', { reward }),
       title,
-      disabled: !usable || claimed || deviceSpent || spending,
+      disabled: !usable || claimed || deviceSpent || spending || hasStatusError,
       busy: spending,
       /**
        * False when there is nothing left to DO: a disabled "already claimed"
        * button restates the status line above it, in grey, forever. Callers
        * drop the control instead of buying it a permanent disabled state.
        */
-      claimable: !claimed && !deviceSpent,
+      claimable: !claimed && !deviceSpent && !hasStatusError,
       settled: claimed ? 'claimed' : deviceSpent ? 'device' : undefined,
+      ...hasStatusError ? { statusError } : {},
     }
   }
   /**
@@ -1976,7 +1987,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
         errorTone: notice?.tone,
         claim: isCnPool
           ? (() => {
-              const view = claimViewOf(account.id, state)
+              const view = claimViewOf(account.id, state, accountStatusErrorByRegion[activeRegion][account.id])
               return {
                 label: view.label,
                 title: view.title,
@@ -1984,6 +1995,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
                 busy: view.busy,
                 claimable: view.claimable,
                 settled: view.settled,
+                ...view.statusError === undefined ? {} : { statusError: view.statusError },
               }
             })()
           : undefined,
@@ -2231,7 +2243,7 @@ export function TraeUsageCard({ t, settingsScope, view, surface, backToConversat
           poolDetails={poolDetails}
           poolClaims={status.status === 'signed-in' && status.pool?.checkinSupported === true
             ? Object.fromEntries(status.accounts.map(account =>
-                [account.id, claimViewOf(account.id, accountStatusByRegion[activeRegion][account.id])]))
+                [account.id, claimViewOf(account.id, accountStatusByRegion[activeRegion][account.id], accountStatusErrorByRegion[activeRegion][account.id])]))
             : undefined}
           models={visibleModels}
           deviceClaimed={deviceClaimedToday}

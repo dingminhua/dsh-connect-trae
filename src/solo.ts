@@ -4,6 +4,7 @@ import type { TraeIdentity } from './identity.ts'
 import { TRAE_CHANNEL_PRIORITY, TRAE_SOLO_FUNCTION } from './model-order.ts'
 import { buildTraeCnHeaders, traeEndpoint } from './protocol.ts'
 import { runTraeAgentV3Chat } from './agent-v3.ts'
+import { runTraeAgentV5Chat } from './agent-v5.ts'
 import { normalizeTraeToolSchema } from './raw-chat.ts'
 import { parseTraeActivityDiscount, type TraeActivityDiscount } from './promo.ts'
 import { assertSupportedRegion, REGION_GATEWAYS, TRAE_ENTERPRISE_HOST, regionOfCredential, type TraeRegion } from './region.ts'
@@ -108,8 +109,20 @@ export const TRAE_AGENT_V3_DIRECTORY_FUNCTIONS = ['solo_agent'] as const
  */
 export const TRAE_SESSION_USAGE_PATH = '/api/v1/commercial/get_session_usage'
 
-function classify(status: number): TraeUpstreamErrorKind {
-  if (status === 401 || status === 403) return 'authentication'
+function classify(status: number, body = ''): TraeUpstreamErrorKind {
+  // HTTP 403 is ALSO Trae's transport for `4011 access_rejected [U002]` — a
+  // route/policy refusal of this gateway, NOT an expired login. Calling it
+  // `authentication` makes the account pool treat the credential as dead and
+  // ends at HTTP 401 (`AUTH` in the kernel). Only `1001` or a bare 401 is auth.
+  if (status === 401) return 'authentication'
+  if (status === 403) {
+    if (/4011|access_rejected/i.test(body)) return 'soft_rate'
+    try {
+      const code = (JSON.parse(body) as Record<string, unknown>)['code']
+      if (code === 1001 || code === '1001') return 'authentication'
+    } catch { /* non-JSON refusal */ }
+    return 'client'
+  }
   if (status === 402) return 'hard_credit'
   if (status === 429) return 'soft_rate'
   if (status === 404) return 'not_found'
@@ -287,7 +300,12 @@ function wireCreditMultiplier(config: Record<string, unknown>): number | undefin
 
 export interface TraeSoloClientOptions {
   credential(): Promise<TraeCredential>
-  identity(): Promise<TraeIdentity>
+  /**
+   * Device identity for the request. Receives the resolved credential so a
+   * browser-signed-in account (which carries its own device) can be served
+   * without a desktop installation.
+   */
+  identity(credential?: TraeCredential): Promise<TraeIdentity>
   baseUrl?: string
   /**
    * Which chat gateway this client is pinned to. Omitted = `solo`, the consumer
@@ -349,7 +367,8 @@ export class TraeSoloUpstreamClient {
    * paygo variants) never surface even though they appear here.
    */
   async fetchModels(signal?: AbortSignal): Promise<TraeSoloModel[]> {
-    const [credential, identity] = await Promise.all([this.options.credential(), this.options.identity()])
+    const credential = await this.options.credential()
+    const identity = await this.options.identity(credential)
     // Refuse a region this build cannot serve BEFORE asking any gateway: the
     // SG gateway answers a US token with 401 (issue #66).
     const region = assertSupportedRegion(regionOfCredential(credential))
@@ -493,13 +512,20 @@ export class TraeSoloUpstreamClient {
 
   async chatStream(bodyJson: string, signal?: AbortSignal, functionName?: string): Promise<TraeChatResult> {
     if (this.options.agentV3 === true) {
+      // Trae CN's official client moved its main conversation to agent-v5
+      // (`/api/agent/v5/generate`); v3 endpoints answer third-party clients
+      // with 4011/U002 since 2026-12-26. Try v5 first, then fall back to v3 and
+      // legacy llm_utils_chat only when v5 cannot serve this model/endpoint.
+      const v5 = await runTraeAgentV5Chat({ options: this.options, fetchImpl: this.fetchImpl }, bodyJson, signal)
+      if (v5 !== undefined) return v5
       const result = await runTraeAgentV3Chat({ options: this.options, fetchImpl: this.fetchImpl }, bodyJson, signal)
       if (result !== undefined) return result
     }
     let prepared: string
     try { prepared = prepareSoloBody(bodyJson, undefined, functionName) }
     catch { return { ok: false, status: 400, kind: 'client', message: 'invalid JSON request' } }
-    const [credential, identity] = await Promise.all([this.options.credential(), this.options.identity()])
+    const credential = await this.options.credential()
+    const identity = await this.options.identity(credential)
     const headers = buildTraeCnHeaders(credential, identity, { route: this.options.route })
     let base: string
     try {
@@ -589,7 +615,15 @@ export class TraeSoloUpstreamClient {
       reasoningEffort: JSON.parse(prepared)['reasoning_effort'],
       body: text,
     })
-    return { ok: false, status: response.status, kind: classify(response.status), message: text || `Trae SOLO returned HTTP ${response.status}` }
+    const kind = classify(response.status, text)
+    // The kernel may classify by the leading HTTP status inside the message
+    // when pi-ai has no numeric status (in-stream refusals). A 429 whose text
+    // still says `HTTP 403` would then become `AUTH`; label it with 429 instead.
+    const reportedStatus = kind === 'soft_rate' && response.status !== 429 ? 429 : response.status
+    const message = reportedStatus !== response.status
+      ? `${text || 'access rejected'} (rate-limited on this channel, HTTP 429)`
+      : (text || `Trae SOLO returned HTTP ${response.status}`)
+    return { ok: false, status: reportedStatus, kind, message }
   }
 
   /**
@@ -613,9 +647,8 @@ export class TraeSoloUpstreamClient {
     let identity: TraeIdentity
     let base: string
     try {
-      const resolved = await Promise.all([this.options.credential(), this.options.identity()])
-      credential = resolved[0]
-      identity = resolved[1]
+      credential = await this.options.credential()
+      identity = await this.options.identity(credential)
       if (regionOfCredential(credential) !== 'cn') return undefined
       assertSupportedRegion(regionOfCredential(credential))
       base = this.options.baseUrl ?? this.chatBaseOf(credential)

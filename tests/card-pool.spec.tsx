@@ -1384,6 +1384,21 @@ describe('no test model must not disable check-in or delete (issue #114)', () =>
     expect((within(row).getByRole('button', { name: 'row.poolRowDeleteAria:{"accountName":"AccA"}' }) as HTMLButtonElement).disabled).toBe(false)
     expect((within(row).getByRole('button', { name: 'row.poolRowTest' }) as HTMLButtonElement).disabled).toBe(true)
   })
+
+  it('shows an inline check-in status error instead of an unexplained dead control', () => {
+    const { scope } = makeScope(pooledInitial({ enabled: true, memberAccountIds: ['acc-a'] }))
+    render(<AccountPool
+      panel="cn"
+      pool={basePool({ checkinSupported: true, deleteSupported: true })}
+      models={MODELS}
+      t={t}
+      settingsScope={scope}
+      claims={{ 'acc-a': { label: '签到', disabled: true, busy: false, claimable: false, statusError: 'row.checkinStatusError:{"message":"HTTP 502"}' } }}
+      onClaim={() => {}}
+    />)
+    expect(within(poolRow('AccA')).getByText('row.checkinStatusError:{"message":"HTTP 502"}')).toBeTruthy()
+    expect(within(poolRow('AccA')).queryByRole('button', { name: '签到' })).toBeNull()
+  })
 })
 
 describe('the per-row test button when no model is testable', () => {

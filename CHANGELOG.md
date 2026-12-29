@@ -1,5 +1,58 @@
 # Changelog
 
+## 4.20.6 (2026-12-29)
+
+### Features
+
+#### CN 主对话接入 agent-v5，企业目录支持消费端故障回退
+
+Trae CN 3.4.44 的官方主对话已迁移到加密的 `POST /api/agent/v5/generate`。现在国内版
+优先走 v5，端点不存在或模型不在该 agent 提供时才回退 agent-v3 / legacy；企业版与
+国际版聊天路径不变。v5 的 `ToolSearch` / `DeferExecuteTool` 内部续轮会使用服务端在
+`history` 事件里返回的 `conversation_id` 与 `agent_run_id`，否则工具调用会被上游以
+`5100013 context scope does not match the request` 拒绝。
+
+企业租户凭据刷新模型目录时，如果消费端目录与镜像均返回 5xx，现在会把企业版目录
+`console.enterprise.trae.cn` 作为回退候选；消费端健康时仍保持「消费端主目录 + 企业
+目录并集」。 remembered host 按凭据资格过滤，个人账号不会复用企业账号的目录主机。
+
+### Fixes
+
+#### 4011 不再把账号永久拉黑（issues #160 / #163 / #166）
+
+`4011 access_rejected [U002]` 即使被旧路径误标为 `authentication`，现在也按可恢复的
+`rate-limited` 写入号池；历史落盘的 `credential-rejected` 记录在读取时自动纠正。
+真实 429 不会被重放，403 的 4011 才会交回 legacy 通道。
+
+#### v5 工具链与计费修正
+
+- 请求头从零构建，避免 `X-Ide-Token` / `x-ide-token` 重复后变成两个 token。
+- 严格丢弃未声明工具与参数不完整的工具调用；`network_error` / `length` 不再升级成
+  `tool_calls`。
+- 消费者取消会取消上游 reader 并中止续轮请求；流内 4026 重发前清空旧 context、
+  history 与 usage。
+- 转发 `metadata` / `timing_cost` 和 cache usage 字段，保留 DSH 的缓存计费回填。
+- 工具结果后的 transcript 明确要求从最新工具输出继续，避免重复调用同一工具。
+
+#### agent-v3 空响应静默重试一次（issue #165）
+
+peek 阶段发现 `task_completion=false` 且没有任何正文/工具调用时，桥接层用同一份
+`prepared` 静默重发一次；第二次仍失败才返回错误。已经输出 reasoning/正文/工具调用的
+流不会重放，`content_filter` 也不会重试。
+
+#### 多账号签到状态读取失败可见（issue #161）
+
+逐账号 `/account-status` 读取失败不再被吞掉：账号行与池行会显示内联错误，而不是一个
+没有原因的禁用签到按钮。共享设备每日一次的既有规则不变；需要逐账号领取时仍须显式
+开启「为每个账号使用独立的签到设备号」。
+
+### Docs
+
+- `THIRD_PARTY_NOTICES.md` 补充 `magpie-community/opencode-trae-auth` 的 MIT 声明。
+
+验证：`pnpm run check` 138 个文件 / 1834 个测试通过；真实 CN v5 文本、ToolSearch、
+DeferExecuteTool 与 DSH 两轮工具循环均冒烟通过。
+
 ## 4.20.5 (2026-12-27)
 
 ### Fixes

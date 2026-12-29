@@ -76,10 +76,14 @@ interface CapturedRequest {
   body: string
 }
 
-function recordingFetch(makeResponse: () => Response): { fetchImpl: typeof fetch, requests: CapturedRequest[] } {
+function recordingFetch(makeResponse: () => Response, skipV5 = false): { fetchImpl: typeof fetch, requests: CapturedRequest[] } {
   const requests: CapturedRequest[] = []
   const fetchImpl = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    // Tests of the v3 transport isolate it from the preferred v5 endpoint.
+    if (skipV5 && url.includes('/api/agent/v5/generate')) {
+      return new Response('not found', { status: 404 })
+    }
     const headers = new Headers(init?.headers)
     requests.push({
       url,
@@ -112,6 +116,15 @@ function agentV3Client(fetchImpl: typeof fetch): TraeSoloUpstreamClient {
 
 function bridgeWith(fetchImpl: typeof fetch): TraeSoloBridge {
   return new TraeSoloBridge(agentV3Client(fetchImpl))
+}
+
+function bridgeWithV3Only(fetchImpl: typeof fetch): TraeSoloBridge {
+  const wrapped = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.includes('/api/agent/v5/generate')) return new Response('not found', { status: 404 })
+    return fetchImpl(input, init)
+  }) as typeof fetch
+  return new TraeSoloBridge(agentV3Client(wrapped))
 }
 
 function decryptAgentV3Body(body: string, pin: string, requestedAt: string): string {
@@ -288,7 +301,7 @@ describe('agent-v3 through TraeSoloBridge', () => {
       agentV3Event('token_usage', { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 }),
       agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true }),
     ]))
-    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
       model: 'deepseek-v4.1-flash',
       messages: [{ role: 'user', content: 'hi' }],
     }))
@@ -330,7 +343,7 @@ describe('agent-v3 through TraeSoloBridge', () => {
       }),
       agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true }),
     ]))
-    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
       model: 'deepseek-v4.1-flash',
       messages: [{ role: 'user', content: 'echo hello' }],
       tools: [echoTool],
@@ -350,7 +363,7 @@ describe('agent-v3 through TraeSoloBridge', () => {
       agentV3Event('tool_call', { toolcall_id: 'call-unknown', tool_name: 'not_declared', arguments: '{}' }),
       agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true }),
     ]))
-    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
       model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }], tools: [echoTool],
     }))
     expect(result.ok).toBe(true)
@@ -365,7 +378,7 @@ describe('agent-v3 through TraeSoloBridge', () => {
     const { fetchImpl } = recordingFetch(() => agentV3Response([
       agentV3Event('error', { code: 4011, message: 'rate limited' }),
     ]))
-    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
       model: 'deepseek-v4.1-flash',
       messages: [{ role: 'user', content: 'hi' }],
     }))
@@ -376,7 +389,7 @@ describe('agent-v3 through TraeSoloBridge', () => {
     const { fetchImpl } = recordingFetch(() => agentV3Response([
       agentV3Event('error', { code: 1001, message: 'not able to authenticate you' }),
     ]))
-    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
       model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
     }))
     expect(result).toMatchObject({ ok: false, status: 401, kind: 'authentication' })
@@ -388,7 +401,7 @@ describe('agent-v3 through TraeSoloBridge', () => {
       agentV3Event('tool_call', { toolcall_id: 'call-demo', tool_name: 'client_echo', arguments: { text: 'hello' } }),
       agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true }),
     ]))
-    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
       model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'echo hello' }], tools: [echoTool],
     }))
     expect(result.ok).toBe(true)
@@ -417,13 +430,24 @@ describe('agent-v3 through TraeSoloBridge', () => {
   })
 
   it('reports an incomplete agent-v3 terminal as a retryable server failure', async () => {
-    const { fetchImpl } = recordingFetch(() => agentV3Response([
+    const { fetchImpl, requests } = recordingFetch(() => agentV3Response([
       agentV3Event('turn_completion', { finish_reason: 'length', task_completion: false }),
     ]))
-    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
       model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
     }))
     expect(result).toMatchObject({ ok: false, status: 502, kind: 'server' })
+    expect(requests).toHaveLength(2)
+    const wire = (index: number): Record<string, any> => JSON.parse(decryptAgentV3Body(
+      requests[index]?.body ?? '', requests[index]?.headers['x-request-pin'] ?? '', requests[index]?.headers['x-requested-at'] ?? '',
+    ))
+    const firstWire = wire(0)
+    const secondWire = wire(1)
+    delete firstWire['session_id']
+    delete secondWire['session_id']
+    delete firstWire['user_input']['id']
+    delete secondWire['user_input']['id']
+    expect(secondWire).toEqual(firstWire)
     if (!result.ok) {
       expect(result.message).toContain('finish_reason=length')
       expect(result.message).toContain('task_completion=false')
@@ -431,12 +455,58 @@ describe('agent-v3 through TraeSoloBridge', () => {
     }
   })
 
+  it('silently retries one incomplete agent-v3 response with the exact same prepared body', async () => {
+    const bodies: string[] = []
+    const pins: string[] = []
+    const times: string[] = []
+    const fetchImpl = (async (_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      bodies.push(String(init?.body ?? ''))
+      pins.push(new Headers(init?.headers).get('x-request-pin') ?? '')
+      times.push(new Headers(init?.headers).get('x-requested-at') ?? '')
+      return bodies.length === 1
+        ? agentV3Response([agentV3Event('turn_completion', { finish_reason: 'length', task_completion: false })])
+        : agentV3Response([
+          agentV3Event('thought', { thought: 'pong' }),
+          agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true }),
+        ])
+    }) as typeof fetch
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(await result.response.text()).toContain('pong')
+    expect(bodies).toHaveLength(2)
+    const firstWire = JSON.parse(decryptAgentV3Body(bodies[0]!, pins[0]!, times[0]!)) as Record<string, any>
+    const secondWire = JSON.parse(decryptAgentV3Body(bodies[1]!, pins[1]!, times[1]!)) as Record<string, any>
+    delete firstWire['session_id']
+    delete secondWire['session_id']
+    delete firstWire['user_input']['id']
+    delete secondWire['user_input']['id']
+    expect(secondWire).toEqual(firstWire)
+  })
+
+  it('does not retry an incomplete response a second time when the retry is rate-limited', async () => {
+    const bodies: string[] = []
+    const fetchImpl = (async (_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      bodies.push(String(init?.body ?? ''))
+      return bodies.length === 1
+        ? agentV3Response([agentV3Event('turn_completion', { finish_reason: 'length', task_completion: false })])
+        : new Response(JSON.stringify({ code: 4011, message: 'rate limited' }), { status: 429 })
+    }) as typeof fetch
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 429, kind: 'soft_rate' })
+    expect(bodies).toHaveLength(2)
+  })
+
   it('keeps the incomplete terminal details when reasoning already opened the stream', async () => {
     const { fetchImpl } = recordingFetch(() => agentV3Response([
       agentV3Event('thought', { thought: '', reasoning_content: 'planning the next step' }),
       agentV3Event('turn_completion', { finish_reason: 'length', task_completion: false }),
     ]))
-    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
       model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
     }))
     expect(result.ok).toBe(true)
@@ -453,7 +523,7 @@ describe('agent-v3 through TraeSoloBridge', () => {
     const { fetchImpl } = recordingFetch(() => agentV3Response([
       agentV3Event('turn_completion', { finish_reason: 'content_filter', task_completion: false }),
     ]))
-    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
       model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
     }))
     expect(result).toMatchObject({ ok: false, status: 400, kind: 'client' })
@@ -461,7 +531,7 @@ describe('agent-v3 through TraeSoloBridge', () => {
 
   it('reports an empty stream without a terminal event as unknown', async () => {
     const { fetchImpl } = recordingFetch(() => agentV3Response([]))
-    const result = await bridgeWith(fetchImpl).chatStream(JSON.stringify({
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
       model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
     }))
     expect(result).toMatchObject({ ok: false, status: 502, kind: 'server', message: expect.stringContaining('finish_reason=unknown') })
@@ -622,7 +692,9 @@ describe('agent-v3 fallbacks and errors', () => {
       undefined,
       'deepseek-v4.1-flash',
     )
-    expect(result).toMatchObject({ ok: false, status: 429, kind: 'soft_rate' })
+    // 403 + 4011/access_rejected [U002] is a route-level refusal: hand the
+    // request back to the legacy SOLO transport instead of failing the turn.
+    expect(result).toBeUndefined()
   })
 
   it('maps a non-2xx 1001 refusal to authentication', async () => {
@@ -641,6 +713,69 @@ describe('agent-v3 fallbacks and errors', () => {
       'deepseek-v4.1-flash',
     )
     expect(result).toMatchObject({ ok: false, status: 401, kind: 'authentication' })
+  })
+
+  it('falls back through the legacy SOLO transport when agent-v3 rejects with 4011', async () => {
+    const calls: string[] = []
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      calls.push(url)
+      if (url.includes('/api/agent/v5/generate')) {
+        return new Response('not found', { status: 404 })
+      }
+      if (url.includes('/api/agent/v3/create_agent_task')) {
+        return new Response(JSON.stringify({ code: 4011, message: 'access_rejected [U002]' }), {
+          status: 403, headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('event: output\ndata: {"response":"legacy-pong"}\n\nevent: done\ndata: {"finish_reason":"stop"}\n\n', {
+        status: 200, headers: { 'content-type': 'text/event-stream' },
+      })
+    }) as typeof fetch
+    const client = agentV3Client(fetchImpl)
+    const result = await client.chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'ping' }],
+    }))
+    expect(result.ok).toBe(true)
+    expect(calls).toHaveLength(3)
+    expect(calls[0]).toContain('/api/agent/v5/generate')
+    expect(calls[1]).toContain('/api/agent/v3/create_agent_task')
+    expect(calls[2]).toContain('/api/agent/v3/llm_utils_chat')
+  })
+
+  it('sends X-Helios and X-Medusa and >= 10 available_tool_list entries for admission', async () => {
+    const { fetchImpl, requests } = recordingFetch(() => agentV3Response([
+      agentV3Event('thought', { thought: 'pong' }), agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true }),
+    ]))
+    const client: TraeAgentV3Client = { options: { credential: async () => credential, identity: async () => identity, route: 'solo' }, fetchImpl }
+    const result = await runTraeAgentV3Chat(client, JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result).toMatchObject({ ok: true })
+    const headers = requests[0]?.headers ?? {}
+    expect(headers['x-helios']).toBe('1')
+    expect(headers['x-medusa']).toBe('1')
+    const sent = JSON.parse(decryptAgentV3Body(
+      requests[0]?.body ?? '', requests[0]?.headers['x-request-pin'] ?? '', requests[0]?.headers['x-requested-at'] ?? '',
+    )) as { available_tool_list: string[] }
+    expect(Array.isArray(sent.available_tool_list)).toBe(true)
+    expect(sent.available_tool_list.length).toBeGreaterThanOrEqual(10)
+  })
+
+  it('keeps an honest 429 rate limit as a failure result (no legacy replay)', async () => {
+    const { fetchImpl } = recordingFetch(() => new Response(
+      JSON.stringify({ code: 9999, message: 'rate limit exceeded' }),
+      { status: 429, headers: { 'content-type': 'application/json' } },
+    ))
+    const client: TraeAgentV3Client = {
+      options: { credential: async () => credential, identity: async () => identity, route: 'solo' },
+      fetchImpl,
+    }
+    const result = await runTraeAgentV3Chat(
+      client,
+      JSON.stringify({ model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }] }),
+    )
+    expect(result).toMatchObject({ ok: false, status: 429, kind: 'soft_rate' })
   })
 
   it('keeps a raw 403 access_rejected probe in the rate-limited bucket', () => {

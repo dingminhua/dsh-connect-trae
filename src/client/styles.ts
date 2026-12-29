@@ -829,6 +829,8 @@ export const TRAE_CARD_CSS = `
 .dsm-trae-pool-probe-none{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#9aa0a8)}
 .dsm-trae-pool-checkin{min-width:0}
 .dsm-trae-pool-checkin-state{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#9aa0a8)}
+.dsm-trae-pool-checkin-error{display:block;margin-top:4px;font-size:11px;line-height:15px;color:var(--dsw-alias-state-error-primary,#d92d20);overflow-wrap:anywhere}
+.dsm-trae-account-status-error{color:var(--dsw-alias-state-error-primary,#d92d20);overflow-wrap:anywhere}
 .dsm-trae-pool-checkin-ok{color:var(--dsw-alias-state-success-primary,#12b76a)}
 .dsm-trae-pool-checkin-no{color:var(--dsw-alias-state-warn-primary,#b45309)}
 /* "Unknown" and "device already claimed" are facts, not faults: a muted line

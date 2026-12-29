@@ -8,7 +8,7 @@ import {
   readTraePoolProbes,
   writeTraePoolProbes,
 } from '../src/account-pool-store.ts'
-import type { TraePoolProbe } from '../src/account-pool.ts'
+import { poolOutcomeForFailure, type TraePoolProbe } from '../src/account-pool.ts'
 import { traeWebPool, type TraePoolDeps, type TraeUsageRouteOptions } from '../src/web-status.ts'
 import type { TraeModelInfo } from '../src/catalog.ts'
 import type { TraePanel } from '../src/region.ts'
@@ -44,6 +44,16 @@ describe('the pool probe store', () => {
       // The file never holds credentials, but it is still per-user state.
       expect(mode).toBe(0o600)
     }
+  })
+
+  it('persists a live 4011 refusal as a recoverable rate limit, not a dead credential', async () => {
+    const message = 'authentication: {"code":4011,"message":"access_rejected [U002]"}'
+    const outcome = poolOutcomeForFailure('authentication', message)
+    expect(outcome).toBe('rate-limited')
+    await writeTraePoolProbes('cn', {
+      [A]: { outcome: outcome!, atMs: NOW, source: 'live-request', message },
+    })
+    expect((await readTraePoolProbes('cn'))[A]).toMatchObject({ outcome: 'rate-limited', source: 'live-request' })
   })
 
   it('merges rather than replaces, so a partial batch cannot erase earlier knowledge', async () => {

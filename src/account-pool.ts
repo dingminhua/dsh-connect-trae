@@ -270,6 +270,47 @@ export const POOL_UNKNOWN_COOLDOWN_MS = 30 * 60_000
  */
 export const MODEL_BUSY_COOLDOWN_MS = 2 * 60_000
 
+/** Map one live upstream failure onto the account pool's outcome vocabulary. */
+export function poolOutcomeForFailure(kind: string, message: string): TraePoolOutcome | undefined {
+  // `4011 access_rejected [U002]` has repeatedly arrived on a misclassified
+  // path as `authentication`. Treating it as `credential-rejected` permanently
+  // removes the account from the pool — with one account the user then sees
+  // "every remaining pooled account is excluded (credential-rejected)" and
+  // no traffic ever reaches Trae. A 4011 is ALWAYS at most a rate-limit state.
+  if (/4011|access_rejected/i.test(message)) return 'rate-limited'
+  switch (kind) {
+    case 'authentication': return 'credential-rejected'
+    case 'hard_credit': return 'out-of-credit'
+    case 'soft_rate': return 'rate-limited'
+    case 'server': return 'unavailable'
+    case 'not_found': return 'not-found'
+    case 'client': return 'failed'
+    case 'unsupported': return 'failed'
+    case 'unconfigured': return 'failed'
+    default: return undefined
+  }
+}
+
+/**
+ * Heal a stored probe that mislabelled a 4011 as a permanent credential refusal.
+ *
+ * Older builds persisted `credential-rejected` for `4011 access_rejected`
+ * (message `"authentication: {\"code\":4011,...}"`). Those records live in
+ * `$DSH_HOME/.trae-pool.<panel>.json` and never expire on their own, so a single
+ * old 4011 kept the account benched forever even after the upstream route
+ * recovered. Reading heals them into a `rate-limited` probe whose cooldown is
+ * measured from the original timestamp (already elapsed for old records).
+ */
+export function healPoolProbe(probe: TraePoolProbe, nowMs: number): TraePoolProbe {
+  if (probe.outcome !== 'credential-rejected') return probe
+  if (probe.message === undefined || !/4011|access_rejected/i.test(probe.message)) return probe
+  return {
+    ...probe,
+    outcome: 'rate-limited',
+    atMs: Math.min(probe.atMs, nowMs),
+  }
+}
+
 /**
  * Whether one account can be billed at `nowMs`.
  *
@@ -278,35 +319,21 @@ export const MODEL_BUSY_COOLDOWN_MS = 2 * 60_000
  *
  * - A `credential-rejected` account is excluded regardless of any cooldown: its
  *   token is not accepted, so waiting cannot help and the user must re-auth.
- *   (`401` / `403` from Trae, and the `ExchangeToken` rejection of an expired
- *   refresh token, land here.)
  * - A limited, unreachable or failed outcome is checked against its stated (or
  *   fallback) cooldown, so an account whose limit has already reset — or whose
  *   gateway blipped once — is back in the pool without needing another test.
- * - An `ok` measurement, and no measurement at all, are both candidates. The
- *   latter matters: a freshly discovered account has never been tested and must
- *   not be invisible.
+ * - An `ok` measurement, and no measurement at all, are both candidates.
  *
  * `not-found`, `credential-rejected` and `plan-gated` deliberately get NO
- * cooldown: one describes a model this channel does not serve (a catalog fact),
- * one needs the user to sign in again, and one needs a plan change. None is fixed
- * by waiting, and pretending otherwise would re-bill a state the upstream has
- * already refused.
- *
- * `policy-rejected` is NOT the `default` branch: a content-policy refusal is a
- * fact about ONE REQUEST, not about the account, so the account stays a candidate
- * exactly like `ok`. The measurement is still recorded so the card can explain
- * what happened.
- *
- * An outcome this build does not know becomes `unusable` rather than a candidate:
- * billing through a state we cannot interpret is worse than leaving the account
- * out until a later version explains it.
+ * cooldown: one describes a model this channel does not serve, one needs a
+ * re-login, and one needs a plan change. None is fixed by waiting.
  */
 export function exclusionOf(
-  probe: TraePoolProbe | undefined,
+  input: TraePoolProbe | undefined,
   nowMs: number,
 ): TraePoolExclusion | undefined {
-  if (probe === undefined) return undefined
+  if (input === undefined) return undefined
+  const probe = healPoolProbe(input, nowMs)
   switch (probe.outcome) {
     case 'ok':
       return undefined
