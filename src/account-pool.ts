@@ -270,38 +270,7 @@ export const POOL_UNKNOWN_COOLDOWN_MS = 30 * 60_000
  */
 export const MODEL_BUSY_COOLDOWN_MS = 2 * 60_000
 
-/**
- * Whether one account can be billed at `nowMs`.
- *
- * Returns the exclusion reason, or undefined when the account is a candidate.
- * The order matters and is NOT arbitrary:
- *
- * - A `credential-rejected` account is excluded regardless of any cooldown: its
- *   token is not accepted, so waiting cannot help and the user must re-auth.
- *   (`401` / `403` from Trae, and the `ExchangeToken` rejection of an expired
- *   refresh token, land here.)
- * - A limited, unreachable or failed outcome is checked against its stated (or
- *   fallback) cooldown, so an account whose limit has already reset — or whose
- *   gateway blipped once — is back in the pool without needing another test.
- * - An `ok` measurement, and no measurement at all, are both candidates. The
- *   latter matters: a freshly discovered account has never been tested and must
- *   not be invisible.
- *
- * `not-found`, `credential-rejected` and `plan-gated` deliberately get NO
- * cooldown: one describes a model this channel does not serve (a catalog fact),
- * one needs the user to sign in again, and one needs a plan change. None is fixed
- * by waiting, and pretending otherwise would re-bill a state the upstream has
- * already refused.
- *
- * `policy-rejected` is NOT the `default` branch: a content-policy refusal is a
- * fact about ONE REQUEST, not about the account, so the account stays a candidate
- * exactly like `ok`. The measurement is still recorded so the card can explain
- * what happened.
- *
- * An outcome this build does not know becomes `unusable` rather than a candidate:
- * billing through a state we cannot interpret is worse than leaving the account
- * out until a later version explains it.
- */
+/** Map one live upstream failure onto the account pool's outcome vocabulary. */
 export function poolOutcomeForFailure(kind: string, message: string): TraePoolOutcome | undefined {
   // `4011 access_rejected [U002]` has repeatedly arrived on a misclassified
   // path as `authentication`. Treating it as `credential-rejected` permanently
@@ -342,6 +311,23 @@ export function healPoolProbe(probe: TraePoolProbe, nowMs: number): TraePoolProb
   }
 }
 
+/**
+ * Whether one account can be billed at `nowMs`.
+ *
+ * Returns the exclusion reason, or undefined when the account is a candidate.
+ * The order matters and is NOT arbitrary:
+ *
+ * - A `credential-rejected` account is excluded regardless of any cooldown: its
+ *   token is not accepted, so waiting cannot help and the user must re-auth.
+ * - A limited, unreachable or failed outcome is checked against its stated (or
+ *   fallback) cooldown, so an account whose limit has already reset — or whose
+ *   gateway blipped once — is back in the pool without needing another test.
+ * - An `ok` measurement, and no measurement at all, are both candidates.
+ *
+ * `not-found`, `credential-rejected` and `plan-gated` deliberately get NO
+ * cooldown: one describes a model this channel does not serve, one needs a
+ * re-login, and one needs a plan change. None is fixed by waiting.
+ */
 export function exclusionOf(
   input: TraePoolProbe | undefined,
   nowMs: number,

@@ -67,13 +67,18 @@ describe('agent-v5 wire format', () => {
   })
 
   it('sends official 3.4.44 client headers without legacy harness-only fields', () => {
-    const headers = buildAgentV5Headers(credential, identity, { body: 'x', pin: '00'.repeat(8), requestedAt: '1700000000' })
-    expect(headers['Authorization']).toBe('Cloud-IDE-JWT demo-access-token')
-    expect(headers['x-app-version']).toBe('3.4.44')
-    expect(headers['x-app-version-code']).toBe('20261222')
-    expect(headers['x-ide-version-code']).toBe('20261222')
-    expect(headers['x-device-id']).toBe(identity.deviceId)
-    expect(headers['x-request-pin']).toBe('00'.repeat(8))
+    const raw = buildAgentV5Headers(credential, identity, { body: 'x', pin: '00'.repeat(8), requestedAt: '1700000000' })
+    const headers = new Headers(raw)
+    expect(headers.get('Authorization')).toBe('Cloud-IDE-JWT demo-access-token')
+    expect(headers.get('x-ide-token')).toBe('demo-access-token')
+    expect(headers.get('x-app-version')).toBe('3.4.44')
+    expect(headers.get('x-app-version-code')).toBe('20261222')
+    expect(headers.get('x-ide-version-code')).toBe('20261222')
+    expect(headers.get('x-device-id')).toBe(identity.deviceId)
+    expect(headers.get('x-request-pin')).toBe('00'.repeat(8))
+    expect(headers.has('x-plugin-channel')).toBe(false)
+    expect(headers.has('x-cloudide-token')).toBe(false)
+    expect(headers.has('request-traffic-type')).toBe(false)
   })
 
   it('builds a solo_agent v5 body carrying the user prompt and client MCP tools', () => {
@@ -96,6 +101,38 @@ describe('agent-v5 wire format', () => {
     expect(JSON.stringify(body)).not.toContain('PLACEHOLDER')
   })
 
+  it('normalizes draft-3 tool schemas before sending them to v5', () => {
+    const body = buildAgentV5Body({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: 'Hello' }],
+      tools: [{ type: 'function', function: { name: 'read_file', parameters: {
+        type: 'object', properties: { path: { type: 'string', required: true } },
+      } } }],
+    }, 'deepseek-v4.1-flash', credential, identity, [])
+    const cap = (body['run_context'] as Record<string, any>)['capabilities']
+    const schema = JSON.parse(cap['mcp_tools'][0].tools[0].input_schema) as Record<string, any>
+    expect(schema['required']).toEqual(['path'])
+    expect(schema['properties']['path']).not.toHaveProperty('required')
+  })
+
+  it('clears the reference home directory and numbers only current-turn images', () => {
+    const image = { type: 'image_url', image_url: { url: 'https://example.com/demo.png' } }
+    const body = buildAgentV5Body({
+      model: 'deepseek-v4.1-flash',
+      messages: [
+        { role: 'user', content: [image] },
+        { role: 'assistant', content: 'seen' },
+        { role: 'user', content: [image] },
+      ],
+    }, 'deepseek-v4.1-flash', credential, identity, ['image-current'])
+    const variables = JSON.parse((body['run_context'] as Record<string, any>)['base_render_context']['render_context']['variables']) as Record<string, unknown>
+    const text = String((body['input'] as Record<string, any>)['user_message']['messages'][0].text_content)
+    expect(variables['home_dir']).toBe('')
+    expect(text).toContain('[历史图片]')
+    expect(text).toContain('[Image #1]')
+    expect(text).not.toContain('[Image #2]')
+  })
+
   it('trims an oversized conversation under the v5 compaction budget while keeping system, first task and latest tail', () => {
     const longBlock = '详细说明文本段落。'.repeat(2500) // ~10k CJK chars per message
     const messages = [
@@ -114,6 +151,22 @@ describe('agent-v5 wire format', () => {
     expect(text).toContain('FIRST_TASK_MARKER')
     expect(text).toContain('LATEST_USER_MARKER')
     expect(text).toContain('Earlier messages were omitted')
+  })
+
+  it('tells the model to continue from tool outputs instead of replaying the call', () => {
+    const body = buildAgentV5Body({
+      model: 'deepseek-v4.1-flash',
+      messages: [
+        { role: 'user', content: 'Echo hello' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'demo_echo', arguments: '{"text":"hello"}' } }] },
+        { role: 'tool', tool_call_id: 'call_1', name: 'demo_echo', content: 'hello' },
+      ],
+    }, 'deepseek-v4.1-flash', credential, identity, [])
+    const input = body['input'] as Record<string, unknown>
+    const um = input['user_message'] as Record<string, unknown>
+    const text = String((um['messages'] as Array<Record<string, unknown>>)[0]?.['text_content'] ?? '')
+    expect(text).toContain('## Conversation Transcript')
+    expect(text).toContain('Continue directly from the latest tool outputs above')
   })
 })
 
@@ -174,7 +227,11 @@ describe('runTraeAgentV5Chat', () => {
     const responses = [
       new Response([
         `event: context_config\ndata: ${JSON.stringify({ context_id: 'ctx_demo_1' })}`,
-        `event: history\ndata: ${JSON.stringify({ history: { history_id: 'hist_1' } })}`,
+        `event: history\ndata: ${JSON.stringify({ history: {
+          history_id: 'hist_1',
+          conversation_id: 'server-conversation-1',
+          agent_run_id: 'arun_server_1',
+        } })}`,
         `event: tool_call_delta\ndata: ${JSON.stringify({ tool_call_id: 'ts1', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' })}`,
         `event: request_completion\ndata: ${JSON.stringify({ status: 'completed', finish_reason: 'tool_calls' })}`,
       ].join('\n\n') + '\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }),
@@ -201,10 +258,23 @@ describe('runTraeAgentV5Chat', () => {
       calls[1]!.body,
       calls[1]!.headers['x-request-pin'] ?? '',
       calls[1]!.headers['x-requested-at'] ?? '',
-    )) as Record<string, unknown>
+    )) as Record<string, any>
     expect(secondPlain['context_id']).toBe('ctx_demo_1')
     expect(secondPlain['history_id_list']).toEqual(['hist_1'])
     expect(JSON.stringify(secondPlain['input'])).toContain('bash')
+    const firstPlain = JSON.parse(unsealAgentV5BodyForTest(
+      calls[0]!.body,
+      calls[0]!.headers['x-request-pin'] ?? '',
+      calls[0]!.headers['x-requested-at'] ?? '',
+    )) as Record<string, any>
+    expect(secondPlain['turn']['user_message_id']).toBe(firstPlain['turn']['user_message_id'])
+    // The gateway binds the context to the ids it created, not the random ids
+    // from the initial request. Reusing the latter fails with 5100013
+    // "context scope does not match the request" on the ToolSearch continuation.
+    expect(secondPlain['turn']).toMatchObject({
+      conversation_id: 'server-conversation-1',
+      agent_run_id: 'arun_server_1',
+    })
   })
 
   it('returns soft_rate on 4011/4019/402 and never loops on an honest 429', async () => {
@@ -215,6 +285,234 @@ describe('runTraeAgentV5Chat', () => {
     }))
     expect(result).toMatchObject({ ok: false, kind: 'soft_rate' })
     expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('never forwards a tool call that the client did not declare', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: 'DeferExecuteTool', arguments_delta: '{"toolName":"bash","params":{"command":"echo hi"}}' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash', messages: [{ role: 'user', content: 'hi' }], tool_choice: 'none',
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('V5_UNDECLARED_TOOL')
+    expect(text).not.toContain('"tool_calls"')
+  })
+
+  it('drops a truncated tool argument stream instead of executing an empty object', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: 'DeferExecuteTool', arguments_delta: '{"toolName":"bash","params":' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('V5_INCOMPLETE_TOOL_CALL')
+    expect(text).not.toContain('"tool_calls"')
+  })
+
+  it('rejects malformed DeferExecuteTool params instead of executing a wrapped string', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: 'DeferExecuteTool', arguments_delta: '{"toolName":"bash","params":"not-json"}' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('V5_INCOMPLETE_TOOL_CALL')
+    expect(text).not.toContain('"tool_calls"')
+  })
+
+  it('fails the whole batch when one of several tool calls is incomplete', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: 'DeferExecuteTool', arguments_delta: '{"toolName":"bash","params":{"command":"echo ok"}}' }),
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c2', tool_name: 'DeferExecuteTool', arguments_delta: '{"toolName":"bash","params":' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('V5_INCOMPLETE_TOOL_CALL')
+    expect(text).not.toContain('"tool_calls"')
+  })
+
+  it('classifies a local image validation failure as a client error', async () => {
+    const fetchImpl = vi.fn() as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,not-base64' } }] }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 400, kind: 'client' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('preserves a hard finish reason instead of upgrading a partial call to tool_calls', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: 'DeferExecuteTool', arguments_delta: '{"toolName":"bash","params":{"command":"echo hi"}}' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'network_error' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('"finish_reason":"network_error"')
+    expect(text).not.toContain('"tool_calls"')
+  })
+
+  it('maps a bare HTTP 401 to authentication', async () => {
+    const fetchImpl = vi.fn(async () => new Response('unauthorized', { status: 401 })) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 401, kind: 'authentication' })
+  })
+
+  it('forwards metadata and cache usage fields needed by billing backfill', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('metadata', { session_id: 'session_demo' }),
+      agentV3ishEvent('token_usage', { prompt_tokens: 10, completion_tokens: 2, cache_read_input_tokens: 7, prompt_tokens_details: { cached_tokens: 7 } }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'stop' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('event: metadata')
+    expect(text).toContain('session_demo')
+    expect(text).toContain('cache_read_input_tokens')
+    expect(text).toContain('cached_tokens')
+  })
+
+  it('cancels the upstream reader when the consumer cancels the translated stream', async () => {
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`event: context_config\ndata: ${JSON.stringify({ context_id: 'ctx_cancel' })}\n\n`))
+      },
+      cancel() { cancelled = true },
+    })
+    const fetchImpl = vi.fn(async () => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    await result.response.body?.cancel()
+    expect(cancelled).toBe(true)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [401, 'unauthorized', 'authentication'],
+    [429, JSON.stringify({ code: 4011, message: 'rate limited' }), 'soft_rate'],
+    [500, 'boom', 'server'],
+  ] as const)('preserves a continuation HTTP %i failure through the bridge', async (status, body, kind) => {
+    const { TraeSoloUpstreamClient } = await import('../src/solo.ts')
+    const { TraeSoloBridge } = await import('../src/solo-bridge.ts')
+    let call = 0
+    const fetchImpl = vi.fn(async () => {
+      call += 1
+      if (call === 1) {
+        return new Response([
+          `event: context_config\ndata: ${JSON.stringify({ context_id: 'ctx_status' })}`,
+          `event: history\ndata: ${JSON.stringify({ history: { history_id: 'hist_status', conversation_id: 'conv_status', agent_run_id: 'arun_status' } })}`,
+          `event: tool_call_delta\ndata: ${JSON.stringify({ tool_call_id: 'search_status', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' })}`,
+          `event: request_completion\ndata: ${JSON.stringify({ status: 'completed', finish_reason: 'tool_calls' })}`,
+        ].join('\n\n') + '\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }
+      return new Response(body, { status })
+    }) as unknown as typeof fetch
+    const client = new TraeSoloUpstreamClient({
+      credential: async () => credential,
+      identity: async () => identity,
+      route: 'solo',
+      agentV3: true,
+      fetchImpl,
+    })
+    const result = await new TraeSoloBridge(client).chatStream(JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result).toMatchObject({ ok: false, kind })
+    expect(call).toBe(2)
+  })
+
+  it('maps a v5 stall to a retryable server failure through the bridge', async () => {
+    const { TraeSoloUpstreamClient } = await import('../src/solo.ts')
+    const { TraeSoloBridge } = await import('../src/solo-bridge.ts')
+    const fetchImpl = vi.fn(async () => new Response('', { status: 200 })) as unknown as typeof fetch
+    const client = new TraeSoloUpstreamClient({
+      credential: async () => credential,
+      identity: async () => identity,
+      route: 'solo',
+      agentV3: true,
+      fetchImpl,
+    })
+    const result = await new TraeSoloBridge(client).chatStream(JSON.stringify({
+      model: 'kimi-k3.2-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 502, kind: 'server' })
+  })
+
+  it('aborts a continuation body when the caller aborts after response headers', async () => {
+    const controller = new AbortController()
+    let secondCall = 0
+    let cancelled = false
+    let markReading: (() => void) | undefined
+    const reading = new Promise<void>(resolve => { markReading = resolve })
+    const fetchImpl = vi.fn(async () => {
+      secondCall += 1
+      if (secondCall === 1) {
+        return new Response([
+          `event: context_config\ndata: ${JSON.stringify({ context_id: 'ctx_abort' })}`,
+          `event: history\ndata: ${JSON.stringify({ history: { history_id: 'hist_abort', conversation_id: 'conv_abort', agent_run_id: 'arun_abort' } })}`,
+          `event: tool_call_delta\ndata: ${JSON.stringify({ tool_call_id: 'search_abort', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' })}`,
+          `event: request_completion\ndata: ${JSON.stringify({ status: 'completed', finish_reason: 'tool_calls' })}`,
+        ].join('\n\n') + '\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }
+      const body = new ReadableStream<Uint8Array>({
+        pull() { markReading?.(); return new Promise<void>(() => {}) },
+        cancel() { cancelled = true },
+      })
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }), controller.signal)
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    await reading
+    controller.abort()
+    await result.response.text()
+    expect(cancelled).toBe(true)
+    expect(secondCall).toBe(2)
   })
 
   it('retries a stream-level 4026 compaction refusal once with a smaller budget before any output is emitted', async () => {
@@ -241,6 +539,52 @@ describe('runTraeAgentV5Chat', () => {
     expect(text).toContain('"response":"recovered"')
     expect(text).not.toContain('4026')
     expect(bodies).toHaveLength(2)
+  })
+
+  it('drops context, history and usage from a 4026-failed stream before retrying', async () => {
+    const calls: Array<{ body: string; headers: Record<string, string> }> = []
+    const responses = [
+      new Response([
+        `event: context_config\ndata: ${JSON.stringify({ context_id: 'ctx_old' })}`,
+        `event: history\ndata: ${JSON.stringify({ history: { history_id: 'hist_old', conversation_id: 'conv_old', agent_run_id: 'arun_old' } })}`,
+        `event: token_usage\ndata: ${JSON.stringify({ prompt_tokens: 100, completion_tokens: 5 })}`,
+        `event: error\ndata: ${JSON.stringify({ code: 4026, message: 'no consumed history prefix available for compaction' })}`,
+      ].join('\n\n') + '\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      new Response([
+        `event: context_config\ndata: ${JSON.stringify({ context_id: 'ctx_new' })}`,
+        `event: history\ndata: ${JSON.stringify({ history: { history_id: 'hist_new', conversation_id: 'conv_new', agent_run_id: 'arun_new' } })}`,
+        `event: tool_call_delta\ndata: ${JSON.stringify({ tool_call_id: 'search_new', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' })}`,
+        `event: token_usage\ndata: ${JSON.stringify({ prompt_tokens: 200, completion_tokens: 1 })}`,
+        `event: request_completion\ndata: ${JSON.stringify({ status: 'completed', finish_reason: 'tool_calls' })}`,
+      ].join('\n\n') + '\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      sse([agentV3ishEvent('output_text_delta', { delta: 'recovered' }), agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'stop' })]),
+    ]
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls.push({ body: String(init?.body ?? ''), headers: (init?.headers ?? {}) as Record<string, string> })
+      return responses.shift() ?? new Response('empty', { status: 500 })
+    }) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'Hello' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('recovered')
+    expect(text).not.toContain('4026')
+    expect(calls).toHaveLength(3)
+    const third = JSON.parse(unsealAgentV5BodyForTest(
+      calls[2]!.body,
+      calls[2]!.headers['x-request-pin'] ?? '',
+      calls[2]!.headers['x-requested-at'] ?? '',
+    )) as Record<string, any>
+    expect(third['context_id']).toBe('ctx_new')
+    expect(third['history_id_list']).toEqual(['hist_new'])
+    expect(third['turn']).toMatchObject({ conversation_id: 'conv_new', agent_run_id: 'arun_new' })
+    expect(text).toContain('"prompt_tokens":200')
+    expect(text).toContain('"completion_tokens":1')
+    expect(text).not.toContain('"prompt_tokens":100')
   })
 
   it('falls back (undefined) on 404 or v5-specific model 5900000 so callers can try legacy routes', async () => {

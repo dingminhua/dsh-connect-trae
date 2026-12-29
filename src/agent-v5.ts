@@ -25,12 +25,15 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import type { TraeCredential } from './auth.ts'
 import type { TraeIdentity } from './identity.ts'
-import { traeEndpoint, buildTraeHeaders } from './protocol.ts'
+import { identityHeaders } from './identity.ts'
+import { traeEndpoint } from './protocol.ts'
 import { REGION_GATEWAYS } from './region.ts'
 import { regionOfCredential } from './region.ts'
 import type { TraeChatResult, TraeUpstreamErrorKind } from './upstream.ts'
 import { TRAE_AGENT_V5_TEMPLATE } from './agent-v5-template.ts'
+import { normalizeTraeToolSchema } from './raw-chat.ts'
 import {
+  AgentV3ImageError,
   currentTurnImages,
   uploadAgentV3Image,
   type TraeAgentV3Client,
@@ -46,6 +49,7 @@ const PROGRESS_EVENTS = new Set([
 ])
 const MAX_DISCOVERY_ROUNDS = 10
 const TOOL_DISCOVERY = new Set(['ToolSearch', 'DeferExecuteTool'])
+const HARD_FINISH_REASONS = new Set(['length', 'content_filter', 'network_error'])
 
 /** Hidden legacy aliases v5 refuses to answer under their old name. */
 const V5_MODEL_ALIAS: Readonly<Record<string, string>> = {
@@ -102,14 +106,16 @@ export function buildAgentV5Headers(
   const trace = randomBytes(16).toString('hex')
   const span = randomBytes(8).toString('hex')
   const { version, code } = TRAE_AGENT_V5_CLIENT
-  const base = buildTraeHeaders(credential, identity, { route: 'solo', requestId: randomUUID() })
+  const device = identityHeaders(identity)
   return {
-    ...base,
+    'Authorization': `Cloud-IDE-JWT ${credential.accessToken}`,
+    'x-ide-token': credential.accessToken,
+    'x-uid': credential.userId,
+    'x-app-id': '6eefa01c-1036-4c7e-9ca5-d891f63bfcd8',
+    ...device,
     'Content-Type': 'application/json',
     'Accept': '*/*',
     'User-Agent': 'TraeClient/TTNet',
-    'Authorization': `Cloud-IDE-JWT ${credential.accessToken}`,
-    'x-ide-token': credential.accessToken,
     'app-version': version,
     'package-type': 'stable_cn',
     'x-app-version': version,
@@ -117,8 +123,6 @@ export function buildAgentV5Headers(
     'x-ide-version': version,
     'x-ide-version-code': code,
     'x-ide-version-type': 'stable',
-    'x-device-id': String(identity.deviceId),
-    'x-machine-id': String(identity.machineId),
     'x-user-region': 'CN',
     'x-harness': '1',
     'x-bridge-transport': 'aha',
@@ -175,10 +179,14 @@ function declaredToolsOf(payload: Record<string, unknown>): Map<string, V5Tool> 
     const name = String(fn['name'] ?? '').trim()
     if (name === '' || out.has(name) || (only !== '' && name !== only)) continue
     const params = fn['parameters']
+    let schema = params
+    if (typeof schema === 'string') {
+      try { schema = JSON.parse(schema) as unknown } catch { schema = { type: 'object', properties: {} } }
+    }
     out.set(name, {
       name,
       description: String(fn['description'] ?? ''),
-      parameters: typeof params === 'string' ? params : JSON.stringify(params ?? { type: 'object', properties: {} }),
+      parameters: JSON.stringify(normalizeTraeToolSchema(schema ?? { type: 'object', properties: {} })),
     })
   }
   return out
@@ -204,7 +212,7 @@ function resolveDeclared(tools: Map<string, V5Tool>, raw: string, loose = false)
   return undefined
 }
 
-function textOfContent(content: unknown): string {
+function textOfContent(content: unknown, images: { count: number }, currentTurn: boolean): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return content === undefined || content === null ? '' : String(content)
   const parts: string[] = []
@@ -218,7 +226,12 @@ function textOfContent(content: unknown): string {
         const value = String(rec['text'] ?? rec['text_content'] ?? '')
         if (value !== '') parts.push(value)
       } else if (rec['image_url'] !== undefined || t === 'image' || t === 'image_url') {
-        parts.push('[图片]')
+        if (currentTurn) {
+          images.count += 1
+          parts.push(`[Image #${images.count}]`)
+        } else {
+          parts.push('[历史图片]')
+        }
       }
     }
   }
@@ -313,7 +326,14 @@ function flattenForV5(messages: readonly unknown[]): string {
   const system: string[] = []
   const blocks: string[] = []
   const toolNames = new Map<string, string>()
-  for (const raw of messages) {
+  const images = { count: 0 }
+  let currentTurnStart = messages.length
+  const lastMessage = asRecord(messages[messages.length - 1])
+  if (String(lastMessage?.['role'] ?? '').toLowerCase() === 'user') {
+    currentTurnStart = messages.length - 1
+    while (currentTurnStart > 0 && String(asRecord(messages[currentTurnStart - 1])?.['role'] ?? '').toLowerCase() === 'user') currentTurnStart -= 1
+  }
+  for (const [messageIndex, raw] of messages.entries()) {
     const m = asRecord(raw)
     if (m === undefined) continue
     for (const call of Array.isArray(m['tool_calls']) ? m['tool_calls'] : []) {
@@ -322,11 +342,11 @@ function flattenForV5(messages: readonly unknown[]): string {
       if (c?.['id'] && fn?.['name']) toolNames.set(String(c['id']), String(fn['name']))
     }
   }
-  for (const raw of messages) {
+  for (const [messageIndex, raw] of messages.entries()) {
     const m = asRecord(raw)
     if (m === undefined) continue
     const role = String(m['role'] ?? 'user').toLowerCase()
-    const text = textOfContent(m['content'])
+    const text = textOfContent(m['content'], images, messageIndex >= currentTurnStart)
     if (role === 'system' || role === 'developer') {
       if (text.trim() !== '') system.push(text.trim())
       continue
@@ -353,13 +373,24 @@ function flattenForV5(messages: readonly unknown[]): string {
     }
   }
   const prompt = blocks.join('\n\n')
+  const last = messages.map(asRecord).filter((message): message is Record<string, unknown> => message !== undefined).at(-1)
+  const lastRole = String(last?.['role'] ?? 'user').toLowerCase()
+  if (lastRole !== 'user' && blocks.length > 0) {
+    // DSH appends runtime reminders as user messages, so the latest message is
+    // not always the user's turn. When it is a tool result, name the transcript
+    // explicitly and tell the model to continue from it instead of replaying
+    // the same call (the same instruction agent-v3 already proved necessary).
+    const transcript = '## Conversation Transcript\n\n' + prompt
+      + '\n\nContinue directly from the latest tool outputs above. Do NOT re-read files already shown in the transcript unless they changed.'
+    return system.length > 0 ? `${system.join('\n\n')}\n\n${transcript}` : transcript
+  }
   return system.length > 0 ? `${system.join('\n\n')}\n\n${prompt}` : prompt
 }
 
 function effortLevel(effort: unknown): string {
   switch (String(effort ?? '').toLowerCase()) {
     case 'max': case 'xhigh': case 'extra_high': return 'extra_high'
-    case 'low': case 'light': case 'minimal': return 'light'
+    case 'low': case 'light': case 'minimal': case 'none': case 'off': return 'light'
     default: return 'high'
   }
 }
@@ -416,9 +447,15 @@ function buildAgentV5BodyScaled(
   const toolChars = JSON.stringify([...tools.values()]).length
   const budget = Math.max(
     4_000,
-    Math.round(Math.max(Math.ceil(V5_INPUT_TOKEN_BUDGET / 4), V5_INPUT_TOKEN_BUDGET - Math.ceil(toolChars * 0.35) - 200) * scale),
+    Math.round(Math.max(Math.ceil(V5_INPUT_TOKEN_BUDGET / 4), V5_INPUT_TOKEN_BUDGET - Math.ceil(toolChars * 0.35) - imageIds.length * 1_024 - 200) * scale),
   )
   const prompt = fitPromptBudget(rawMessages, flattenForV5(rawMessages), budget)
+  // Budget clipping may remove an image marker from a long current-turn
+  // message. Append only the image ids whose markers survived, preserving their
+  // original numbers so the model never sees an orphan or mislabelled image.
+  const retainedImageIds = [...prompt.matchAll(/\[Image #(\d+)\]/gu)]
+    .map(match => imageIds[Number(match[1]) - 1])
+    .filter((id): id is string => id !== undefined)
 
   // Deep clone the embedded template so concurrent turns never share mutation.
   const t = JSON.parse(JSON.stringify(TRAE_AGENT_V5_TEMPLATE)) as Record<string, any>
@@ -437,7 +474,7 @@ function buildAgentV5BodyScaled(
   const um = t['input']['user_message']
   um['messages'] = [
     { type: 'text', text_content: prompt },
-    ...imageIds.map(image_id => ({ type: 'image', image_id })),
+    ...retainedImageIds.map(image_id => ({ type: 'image', image_id })),
   ]
   um['skill_list_changed'] = false
   um['materials']['chat_memory_context'] = { user_profile: null, project_memory: null, recent_topics: [] }
@@ -458,6 +495,7 @@ function buildAgentV5BodyScaled(
     workspace_folder: '', workspace_folders: '', workspace_path: '', workspace_id: '',
     project_name: '', project_id_for_chat_memory: '', project_chat_memory_folder: '',
     chat_memory_folder: '', user_data_dir: '', upload_dir: '',
+    home_dir: '',
   })
   rc['variables'] = JSON.stringify(variables)
 
@@ -516,19 +554,26 @@ function mergeDeep(dst: Record<string, unknown>, src: Record<string, unknown>): 
   return dst
 }
 
-function mergeToolArgs(pieces: readonly string[]): Record<string, unknown> {
+function mergeToolArgs(pieces: readonly string[]): Record<string, unknown> | undefined {
+  const effective = pieces.filter(piece => piece !== '')
   try {
-    const whole = JSON.parse(pieces.join('')) as unknown
+    const whole = JSON.parse(effective.join('')) as unknown
     if (whole !== null && typeof whole === 'object' && !Array.isArray(whole)) return whole as Record<string, unknown>
   } catch { /* streamed fragments */ }
   let out: Record<string, unknown> = {}
-  for (const p of pieces) {
+  let completePieces = 0
+  for (const p of effective) {
     try {
       const o = JSON.parse(p) as unknown
       if (o !== null && typeof o === 'object' && !Array.isArray(o)) out = mergeDeep(out, o as Record<string, unknown>)
+      completePieces += 1
     } catch { /* partial fragment */ }
   }
-  return out
+  // Some gateways send cumulative JSON objects, one complete snapshot per
+  // delta. Those are safe to merge. A mixture of complete and partial objects
+  // is instead a truncated argument stream: executing the partial object would
+  // run a tool with missing parameters, so the call is discarded below.
+  return completePieces === effective.length ? out : undefined
 }
 
 interface ParsedCall {
@@ -540,9 +585,10 @@ interface ParsedCall {
 function unwrapCalls(
   parsed: readonly ParsedCall[],
   tools: Map<string, V5Tool>,
-): { real: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }>, searches: ParsedCall[] } {
+): { real: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }>, searches: ParsedCall[], invalid: number } {
   const realCalls: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }> = []
   const searches: ParsedCall[] = []
+  let invalid = 0
   for (const c of parsed) {
     if (c.name === 'ToolSearch') {
       searches.push(c)
@@ -552,11 +598,11 @@ function unwrapCalls(
       const tn = String(c.args['toolName'] ?? c.args['tool_name'] ?? c.args['name'] ?? '').trim()
       let params: unknown = c.args['params'] ?? c.args['arguments'] ?? c.args['input'] ?? c.args['args'] ?? {}
       if (typeof params === 'string') {
-        try { params = JSON.parse(params) as unknown } catch { params = { input: params } }
+        try { params = JSON.parse(params) as unknown } catch { invalid += 1; continue }
       }
-      const declared = resolveDeclared(tools, tn)
-      const resolvedName = declared?.name ?? tn.replace(/^client_/, '')
-      if (resolvedName === '' || TOOL_DISCOVERY.has(resolvedName)) continue
+      if (params === null || typeof params !== 'object' || Array.isArray(params)) { invalid += 1; continue }
+      const declared = resolveDeclared(tools, tn) ?? resolveDeclared(tools, tn.replace(/^client_/, ''))
+      if (declared === undefined || TOOL_DISCOVERY.has(declared.name)) continue
       const resolvedArgs = params !== null && typeof params === 'object' && !Array.isArray(params)
         ? params as Record<string, unknown>
         : {}
@@ -564,20 +610,20 @@ function unwrapCalls(
         index: realCalls.length,
         id: c.id || `call_${randomBytes(8).toString('hex')}`,
         type: 'function',
-        function: { name: resolvedName, arguments: JSON.stringify(resolvedArgs) },
+        function: { name: declared.name, arguments: JSON.stringify(resolvedArgs) },
       })
       continue
     }
-    const declared = tools.get(c.name) ?? [...tools.values()].find(t => t.name.toLowerCase() === c.name.toLowerCase())
-    const resolvedName = declared?.name ?? (c.name.startsWith('client_') ? c.name.slice(7) : c.name)
+    const declared = resolveDeclared(tools, c.name) ?? resolveDeclared(tools, c.name.replace(/^client_/, ''))
+    if (declared === undefined || TOOL_DISCOVERY.has(declared.name)) continue
     realCalls.push({
       index: realCalls.length,
       id: c.id || `call_${randomBytes(8).toString('hex')}`,
       type: 'function',
-      function: { name: resolvedName, arguments: JSON.stringify(c.args) },
+      function: { name: declared.name, arguments: JSON.stringify(c.args) },
     })
   }
-  return { real: realCalls, searches }
+  return { real: realCalls, searches, invalid }
 }
 
 function classifyV5Failure(status: number, body: string): { status: number, kind: TraeUpstreamErrorKind } | undefined {
@@ -586,7 +632,7 @@ function classifyV5Failure(status: number, body: string): { status: number, kind
   // 404 (host without v5) or V5's own "this model is not on solo_agent here"
   // (5900000) are route/endpoint facts: tell the caller to fall back.
   if (status === 404 || code === 5900000 || code === '5900000') return undefined
-  if (status === 401 && (code === 1001 || code === '1001')) return { status: 401, kind: 'authentication' }
+  if (status === 401) return { status: 401, kind: 'authentication' }
   if (status === 401 || status === 403) {
     if (/4011|access_rejected/i.test(body)) return { status: 429, kind: 'soft_rate' }
     if (code === 1001 || code === '1001') return { status: 401, kind: 'authentication' }
@@ -609,7 +655,7 @@ interface V5StreamContext {
   fetchImpl: typeof fetch
   log?: ((message: string, detail?: unknown) => void) | undefined
   modelLabel: string
-  retrySmallerBudget?: (() => Promise<Response | undefined>) | undefined
+  retrySmallerBudget?: (() => Promise<{ response: Response; body: Record<string, unknown> } | undefined>) | undefined
 }
 
 /**
@@ -618,10 +664,20 @@ interface V5StreamContext {
  */
 function translateV5Response(initial: Response, context: V5StreamContext): Response {
   const encoder = new TextEncoder()
+  let closed = false
+  let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let requestAbort: AbortController | undefined
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      let closed = false
       let emittedVisible = false
+      const onCallerAbort = (): void => {
+        closed = true
+        requestAbort?.abort(context.signal?.reason)
+        void activeReader?.cancel(context.signal?.reason).catch(() => {})
+        try { controller.close() } catch { /* already closed */ }
+      }
+      context.signal?.addEventListener('abort', onCallerAbort, { once: true })
+      if (context.signal?.aborted === true) onCallerAbort()
       const emit = (event: string, data: unknown): void => {
         if (closed) return
         if (event === 'output') emittedVisible = true
@@ -629,29 +685,46 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
           controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
         } catch { closed = true }
       }
-      const emitError = (message: string, code?: unknown): void => {
-        emit('error', { ...(code === undefined || code === null ? {} : { code }), message })
+      const emitError = (message: string, code?: unknown, extra?: Record<string, unknown>): void => {
+        emit('error', { ...(code === undefined || code === null ? {} : { code }), ...extra, message })
       }
 
       try {
         let resp = initial
         let ctxId = ''
         const historyIds: string[] = []
-        let aggUsage: Record<string, number> | undefined
+        let historyConversationId = ''
+        let historyAgentRunId = ''
+        let aggUsage: Record<string, unknown> | undefined
         const addUsage = (u: Record<string, unknown>): void => {
-          const num = (k: string): number => Number(u[k] ?? 0) || 0
-          if (aggUsage === undefined) {
-            aggUsage = { prompt_tokens: num('prompt_tokens'), completion_tokens: num('completion_tokens'), reasoning_tokens: num('reasoning_tokens') }
-          } else {
-            aggUsage['completion_tokens']! += num('completion_tokens')
-            aggUsage['reasoning_tokens']! += num('reasoning_tokens')
-            aggUsage['prompt_tokens'] = Math.max(aggUsage['prompt_tokens']!, num('prompt_tokens'))
+          const source = asRecord(u['usage']) ?? u
+          const target = aggUsage ?? {}
+          for (const key of ['cache_creation_input_tokens', 'cache_read_input_tokens', 'cached_tokens', 'prompt_cache_hit_tokens', 'prompt_cache_miss_tokens']) {
+            const value = Number(source[key] ?? 0) || 0
+            if (value > 0) target[key] = Math.max(Number(target[key] ?? 0) || 0, value)
           }
-          aggUsage['total_tokens'] = aggUsage['prompt_tokens']! + aggUsage['completion_tokens']!
+          for (const key of ['credits', 'credit', 'original_credits']) {
+            if (source[key] !== undefined) target[key] = source[key]
+          }
+          if (source['billable'] !== undefined) target['billable'] = Boolean(source['billable'])
+          for (const key of ['prompt_tokens_details', 'completion_tokens_details']) {
+            const details = asRecord(source[key])
+            if (details !== undefined) target[key] = { ...(asRecord(target[key]) ?? {}), ...details }
+          }
+          const prompt = Math.max(Number(target['prompt_tokens'] ?? 0) || 0, Number(source['prompt_tokens'] ?? source['input_tokens'] ?? 0) || 0)
+          const completion = (Number(target['completion_tokens'] ?? 0) || 0) + (Number(source['completion_tokens'] ?? source['output_tokens'] ?? 0) || 0)
+          const reasoning = (Number(target['reasoning_tokens'] ?? 0) || 0) + (Number(source['reasoning_tokens'] ?? 0) || 0)
+          target['prompt_tokens'] = prompt
+          target['completion_tokens'] = completion
+          if (reasoning > 0) target['reasoning_tokens'] = reasoning
+          target['total_tokens'] = prompt + completion
+          aggUsage = target
         }
 
         for (let round = 0; round < MAX_DISCOVERY_ROUNDS; round += 1) {
+          if (closed) return
           const reader = resp.body?.getReader()
+          activeReader = reader
           if (reader === undefined) { emitError('v5 returned an empty stream body'); closed = true; controller.close(); return }
           const decoder = new TextDecoder()
           let buf = ''
@@ -680,8 +753,11 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             } else if (ev === 'context_config') {
               if (ctxId === '' && d['context_id']) ctxId = String(d['context_id'])
             } else if (ev === 'history') {
-              const hid = asRecord(d['history'])?.['history_id']
+              const history = asRecord(d['history'])
+              const hid = history?.['history_id']
               if (hid !== undefined && !historyIds.includes(String(hid))) historyIds.push(String(hid))
+              if (history?.['conversation_id'] !== undefined) historyConversationId = String(history['conversation_id'])
+              if (history?.['agent_run_id'] !== undefined) historyAgentRunId = String(history['agent_run_id'])
             } else if (ev === 'reasoning_delta') {
               const delta = String(d['delta'] ?? '')
               if (delta !== '') emit('output', { reasoning_content: delta })
@@ -690,12 +766,18 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
               if (delta !== '') emit('output', { response: delta })
             } else if (ev === 'tool_call_delta') {
               const id = String(d['tool_call_id'] ?? d['id'] ?? '')
-              const slot = slots.get(id) ?? { id, name: '', pieces: [] as string[] }
-              slots.set(id, slot)
-              if (d['tool_name']) slot.name = String(d['tool_name'])
+              const name = String(d['tool_name'] ?? '')
+              const key = id || (d['index'] !== undefined ? `index:${String(d['index'])}` : name !== '' ? `name:${name}` : `anonymous:${String(slots.size)}`)
+              const slot = slots.get(key) ?? { id, name: '', pieces: [] as string[] }
+              slots.set(key, slot)
+              if (name !== '') slot.name = name
               if (typeof d['arguments_delta'] === 'string') slot.pieces.push(d['arguments_delta'])
             } else if (ev === 'token_usage') {
               addUsage(d)
+            } else if (ev === 'metadata' || ev === 'timing_cost') {
+              // The SOLO bridge uses metadata.session_id for authoritative
+              // cache-usage backfill; timing_cost is diagnostic only.
+              emit(ev, d)
             } else if (ev === 'request_completion') {
               const status = String(d['status'] ?? 'completed')
               finishReason = String(d['finish_reason'] ?? d['stop_reason'] ?? (status === 'completed' ? 'stop' : ''))
@@ -704,6 +786,7 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
 
           try {
             for (;;) {
+              if (closed) break
               let timer: ReturnType<typeof setTimeout> | undefined
               const next = await Promise.race([
                 reader.read(),
@@ -740,11 +823,18 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
               const retryFn = context.retrySmallerBudget
               context.retrySmallerBudget = undefined
               const retried = await retryFn()
-              if (retried !== undefined && retried.ok) {
-                resp = retried
+              if (retried !== undefined && retried.response.ok) {
+                resp = retried.response
+                context.baseTurn = retried.body
+                ctxId = ''
+                historyIds.length = 0
+                historyConversationId = ''
+                historyAgentRunId = ''
+                aggUsage = undefined
                 round = -1 // restart outer loop without consuming a discovery round
                 continue
               }
+              if (retried !== undefined) await retried.response.body?.cancel().catch(() => {})
             }
             emitError(streamErr.message, streamErr.code)
             closed = true
@@ -752,16 +842,43 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             return
           }
           if (stalled || finishReason === '') {
-            emitError(`Trae v5 模型未在限定时间内给出有效回复（${context.modelLabel}）`, 'V5_STALL')
+            emitError(`Trae v5 模型未在限定时间内给出有效回复（${context.modelLabel}）`, 'V5_STALL', { extra: { v5Stall: true } })
             closed = true
             controller.close()
             return
           }
 
-          const parsedCalls: ParsedCall[] = [...slots.values()]
-            .filter(s => s.name !== '')
-            .map(s => ({ id: s.id, name: s.name, args: mergeToolArgs(s.pieces) }))
-          const { real, searches } = unwrapCalls(parsedCalls, context.tools)
+          const parsedCalls: ParsedCall[] = []
+          let incompleteCalls = 0
+          for (const slot of slots.values()) {
+            if (slot.name === '') continue
+            const args = mergeToolArgs(slot.pieces)
+            if (args === undefined) {
+              incompleteCalls += 1
+              continue
+            }
+            parsedCalls.push({ id: slot.id, name: slot.name, args })
+          }
+          const { real, searches, invalid } = unwrapCalls(parsedCalls, context.tools)
+
+          if (incompleteCalls > 0 || invalid > 0) {
+            emitError('Trae v5 returned an incomplete tool call; it was not executed', 'V5_INCOMPLETE_TOOL_CALL')
+            closed = true
+            controller.close()
+            return
+          }
+          if (finishReason === 'tool_calls' && parsedCalls.length > 0 && real.length === 0 && searches.length === 0) {
+            emitError('Trae v5 called a tool this client did not declare', 'V5_UNDECLARED_TOOL')
+            closed = true
+            controller.close()
+            return
+          }
+          if (searches.length > 0 && real.length > 0) {
+            emitError('Trae v5 mixed tool discovery with a client tool call; the turn was not executed', 'V5_MIXED_TOOL_CALL')
+            closed = true
+            controller.close()
+            return
+          }
 
           if (finishReason === 'tool_calls' && searches.length > 0 && real.length === 0) {
             if (ctxId === '') {
@@ -792,7 +909,11 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
               turn_context: base['turn_context'],
               options: base['options'],
               render_state: base['render_state'],
-              turn: base['turn'],
+              turn: {
+                ...base['turn'],
+                ...historyConversationId === '' ? {} : { conversation_id: historyConversationId },
+                ...historyAgentRunId === '' ? {} : { agent_run_id: historyAgentRunId },
+              },
               biz_context: base['biz_context'],
               compaction_capabilities: base['compaction_capabilities'],
               output_length_recovery_supported: true,
@@ -800,24 +921,29 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             }
             const sealed = sealAgentV5Body(JSON.stringify(payload))
             const headers = buildAgentV5Headers(context.credential, context.identity, sealed, context.url)
+            if (closed || context.signal?.aborted === true) return
+            requestAbort = new AbortController()
+            const headerTimer = setTimeout(() => requestAbort?.abort(new Error('v5-continuation-timeout')), 180_000)
             let nextRes: Response
             try {
               nextRes = await context.fetchImpl(context.url, {
                 method: 'POST',
                 headers,
                 body: sealed.body,
-                signal: context.signal ?? AbortSignal.timeout(180_000),
+                signal: requestAbort.signal,
               })
             } catch (error) {
-              emitError(`Trae v5 工具发现续轮失败：${error instanceof Error ? error.message : String(error)}`)
+              emitError(`Trae v5 工具发现续轮失败：${error instanceof Error ? error.message : String(error)}`, 'V5_STREAM_ERROR', { extra: { v5StreamError: true } })
               closed = true
               controller.close()
               return
+            } finally {
+              clearTimeout(headerTimer)
             }
             if (!nextRes.ok) {
               const text = (await nextRes.text().catch(() => '')).slice(0, 512)
               const classified = classifyV5Failure(nextRes.status, text)
-              emitError(text || `HTTP ${nextRes.status}`, classified?.kind)
+              emitError(text || `HTTP ${nextRes.status}`, classified?.status ?? nextRes.status, { extra: { v5ContinuationKind: classified?.kind ?? 'client' } })
               closed = true
               controller.close()
               return
@@ -826,10 +952,10 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             continue
           }
 
-          if (real.length > 0) {
+          if (real.length > 0 && !HARD_FINISH_REASONS.has(finishReason)) {
             emit('output', { tool_calls: real })
             if (aggUsage !== undefined) emit('token_usage', aggUsage)
-            emit('done', { finish_reason: finishReason === 'length' || finishReason === 'content_filter' ? finishReason : 'tool_calls' })
+            emit('done', { finish_reason: 'tool_calls' })
           } else {
             if (aggUsage !== undefined) emit('token_usage', aggUsage)
             emit('done', { finish_reason: finishReason || 'stop' })
@@ -840,13 +966,19 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
         }
         emitError('Trae v5 工具发现轮次超出上限')
       } catch (error) {
-        emitError(`Trae v5 流读取错误：${error instanceof Error ? error.message : String(error)}`)
+        emitError(`Trae v5 流读取错误：${error instanceof Error ? error.message : String(error)}`, 'V5_STREAM_ERROR', { extra: { v5StreamError: true } })
       } finally {
+        context.signal?.removeEventListener('abort', onCallerAbort)
         if (!closed) {
           closed = true
           try { controller.close() } catch { /* closed */ }
         }
       }
+    },
+    cancel(reason) {
+      closed = true
+      requestAbort?.abort(reason)
+      return activeReader?.cancel(reason).catch(() => {}) ?? Promise.resolve()
     },
   })
   return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
@@ -886,25 +1018,33 @@ export async function runTraeAgentV5Chat(
       imageIds.push(await uploadAgentV3Image(client, credential, identity, image, signal))
     }
   } catch (error) {
-    return { ok: false, status: 502, kind: 'server', message: `image upload failed: ${error instanceof Error ? error.message : String(error)}` }
+    return {
+      ok: false,
+      status: error instanceof AgentV3ImageError ? error.status : 502,
+      kind: error instanceof AgentV3ImageError ? error.kind ?? (error.status >= 500 ? 'server' : 'client') : 'server',
+      message: `image upload failed: ${error instanceof Error ? error.message : String(error)}`,
+    }
   }
 
   const url = traeEndpoint(REGION_GATEWAYS.cn.chat, TRAE_AGENT_V5_PATH)
-  const sendWithBudgetScale = async (scale: number): Promise<Response> => {
+  const sendWithBudgetScale = async (scale: number): Promise<{ response: Response; body: Record<string, unknown> }> => {
     const scaledBody = buildAgentV5BodyWithBudgetScale(payload, requested, credential, identity, imageIds, scale)
     const enc = sealAgentV5Body(JSON.stringify(scaledBody))
-    return await client.fetchImpl(url, {
+    const response = await client.fetchImpl(url, {
       method: 'POST',
       headers: buildAgentV5Headers(credential, identity, enc, url),
       body: enc.body,
       signal: signal ?? AbortSignal.timeout(180_000),
     })
+    return { response, body: scaledBody }
   }
-  const baseTurn = buildAgentV5BodyWithBudgetScale(payload, requested, credential, identity, imageIds, 1)
 
   let response: Response
+  let baseTurn: Record<string, unknown>
   try {
-    response = await sendWithBudgetScale(1)
+    const initial = await sendWithBudgetScale(1)
+    response = initial.response
+    baseTurn = initial.body
   } catch (error) {
     return { ok: false, status: 0, kind: 'server', message: `transport error: ${String(error)}` }
   }
@@ -915,11 +1055,18 @@ export async function runTraeAgentV5Chat(
     if (/\b4026\b/.test(text) || /"code"\s*:\s*"?4026"?/.test(text)) {
       try {
         const retried = await sendWithBudgetScale(0.5)
-        if (retried.ok) response = retried
-        else throw new Error('retry failed')
+        if (retried.response.ok) {
+          response = retried.response
+          baseTurn = retried.body
+        } else {
+          const retryText = (await retried.response.text().catch(() => '')).slice(0, 1024)
+          await retried.response.body?.cancel().catch(() => {})
+          const classified = classifyV5Failure(retried.response.status, retryText)
+          return { ok: false, status: 400, kind: classified?.kind ?? 'client', message: retryText || text || 'Trae v5 输入超出模型当前压缩预算，请精简上下文后重试' }
+        }
       } catch {
         const classified = classifyV5Failure(response.status, text)
-            return { ok: false, status: 400, kind: classified?.kind ?? 'client', message: text || 'Trae v5 输入超出模型当前压缩预算，请精简上下文后重试' }
+        return { ok: false, status: 400, kind: classified?.kind ?? 'client', message: text || 'Trae v5 输入超出模型当前压缩预算，请精简上下文后重试' }
       }
     } else {
       const classified = classifyV5Failure(response.status, text)

@@ -1493,7 +1493,7 @@ export async function runTraeAgentV3Chat(
     // request to the legacy SOLO transport in `TraeSoloUpstreamClient`, which
     // is the only remaining route this credential can use. A genuine 429/soft
     // rate remains a failure result (no replay).
-    if (classified.kind === 'soft_rate' && /4011|access_rejected/i.test(text)) return undefined
+    if (response.status === 403 && classified.kind === 'soft_rate' && /4011|access_rejected/i.test(text)) return undefined
     return {
       ok: false,
       status: classified.status,

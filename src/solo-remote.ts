@@ -96,9 +96,10 @@ export interface TraeSoloRemoteCatalogOptions {
    * the right rule for a FALLBACK chain (one host, mirrored), but it cannot
    * express "these hosts serve DIFFERENT pools" — and the primary host
    * answering successfully is exactly the case where another host's models
-   * stay invisible. So these hosts are read SEPARATELY and merged, never added
-   * as another candidate base: a candidate is skipped precisely when the
-   * primary succeeds, which is always in the scenario that fails today.
+   * stay invisible. So these hosts are read SEPARATELY and merged after a
+   * primary answer. For a tenant credential they are ALSO fallback candidates
+   * when every consumer host fails (issue #164); a host already attempted in
+   * this refresh is not requested a second time by the union pass.
    *
    * Measured 2026-10-24 on a live CN tenant credential:
    * `solo.trae.cn` (the primary) answered 36 ids and does NOT list
@@ -392,7 +393,9 @@ export class TraeSoloRemoteCatalogClient {
     // actually produced models.
     let lastError: unknown
     let emptyError: Error | undefined
-    for (const base of this.candidateBases(region, officialBase)) {
+    const attempted = new Set<string>()
+    for (const base of this.candidateBases(region, officialBase, credential)) {
+      attempted.add(base)
       let response: Response
       try {
         response = await this.fetchImpl(`${base}/models?functions=${functions}`, { headers, signal: signal ?? AbortSignal.timeout(30_000) })
@@ -403,12 +406,14 @@ export class TraeSoloRemoteCatalogClient {
         // decision, not a host failure.
         if (signal?.aborted) throw error
         if (base === officialBase) this.officialRetryAtMs = Date.now() + TraeSoloRemoteCatalogClient.OFFICIAL_RETRY_MS
+        else this.extraRetryAtMs.set(base, Date.now() + TraeSoloRemoteCatalogClient.OFFICIAL_RETRY_MS)
         lastError = error
         continue
       }
       if (!response.ok) {
         if (response.status < 500) throw new TraeHttpError(response.status, `SOLO remote models returned HTTP ${response.status}`)
         if (base === officialBase) this.officialRetryAtMs = Date.now() + TraeSoloRemoteCatalogClient.OFFICIAL_RETRY_MS
+        else this.extraRetryAtMs.set(base, Date.now() + TraeSoloRemoteCatalogClient.OFFICIAL_RETRY_MS)
         lastError = new Error(`SOLO remote models returned HTTP ${response.status}`)
         continue
       }
@@ -433,7 +438,8 @@ export class TraeSoloRemoteCatalogClient {
         this.officialRetryAtMs = 0
       }
       this.lastSuccessfulBase = base
-      return await this.unionWithExtraHosts(region, credential, headers, models, signal)
+      this.extraRetryAtMs.delete(base)
+      return await this.unionWithExtraHosts(region, credential, headers, models, signal, attempted)
     }
     // An empty answer is the more informative reason when every base that
     // answered said "nothing here"; otherwise report the transport/HTTP error.
@@ -448,7 +454,9 @@ export class TraeSoloRemoteCatalogClient {
    * is correct for a FALLBACK chain but cannot express "these hosts serve
    * different pools" — the primary host answering is exactly the case where the
    * extra host's models would stay invisible forever. Hence a separate read and
-   * a merge, not another candidate base (see `unionBaseUrls`).
+   * a merge after the candidate chain (see `unionBaseUrls`). Tenant hosts may
+   * appear in that chain as a fallback, but `attempted` prevents asking them
+   * twice when a consumer mirror ultimately serves the catalog.
    *
    * Every extra host is BEST-EFFORT: transport failure, non-2xx, an unreadable
    * body and an empty answer are each logged and skipped. Only an aborted
@@ -464,6 +472,7 @@ export class TraeSoloRemoteCatalogClient {
     headers: Record<string, string>,
     primary: TraeDiscoveredModel[],
     signal?: AbortSignal,
+    attempted: ReadonlySet<string> = new Set(),
   ): Promise<TraeDiscoveredModel[]> {
     if (this.unionBaseUrls.length === 0) return primary
     // An extra pool is only asked when THIS credential could use it: the host
@@ -479,7 +488,7 @@ export class TraeSoloRemoteCatalogClient {
     for (const model of primary) byKey.set(directoryKey(model.id), model)
     for (const base of this.unionBaseUrls) {
       // Already read this refresh (or a previous one) — do not ask twice.
-      if (base === this.lastSuccessfulBase) continue
+      if (base === this.lastSuccessfulBase || attempted.has(base)) continue
       // Still in its post-failure cooldown: skip rather than pay the connect
       // timeout again on every refresh.
       if ((this.extraRetryAtMs.get(base) ?? 0) > Date.now()) continue
@@ -538,16 +547,29 @@ export class TraeSoloRemoteCatalogClient {
    * first success, so simply placing the official base second never re-probes
    * it while a backup keeps answering.
    */
-  private candidateBases(region: TraeRegion, officialBase: string): string[] {
+  private candidateBases(region: TraeRegion, officialBase: string, credential: TraeCredential): string[] {
     // An explicit baseUrl (tests, diagnostics) pins the endpoint: no fallback
     // chain, exactly the pre-fallback behavior.
     if (this.baseUrl !== undefined) return [officialBase]
     const fallbacks = traeSoloRemoteFallbackBases(region, officialBase)
-    if (this.officialRetryAtMs <= Date.now()) return [officialBase, ...fallbacks]
+    const tenantFallbacks = isEnterpriseAccount(credential) && (this.unionRegion === undefined || this.unionRegion === region)
+      ? [...new Set(this.unionBaseUrls.filter(base => base !== officialBase))]
+      : []
+    // Keep every consumer mirror ahead of the tenant directory: a healthy
+    // mirror may list models the tenant host does not, and the union pass will
+    // still add the tenant rows after it answers.
+    const additional = [...fallbacks, ...tenantFallbacks.filter(base => !fallbacks.includes(base))]
+      .filter(base => (this.extraRetryAtMs.get(base) ?? 0) <= Date.now())
+    if (this.officialRetryAtMs <= Date.now()) return [officialBase, ...additional]
     const remembered = this.lastSuccessfulBase
+    // The remembered host is a property of the LAST credential, not of this
+    // client forever. A personal credential must never inherit a tenant host
+    // merely because an enterprise login used it moments ago.
+    const rememberedAllowed = remembered !== undefined
+      && (!this.unionBaseUrls.includes(remembered) || tenantFallbacks.includes(remembered))
     return [
-      ...remembered === undefined ? [] : [remembered],
-      ...fallbacks.filter(base => base !== remembered),
+      ...rememberedAllowed ? [remembered] : [],
+      ...additional.filter(base => base !== remembered),
       officialBase,
     ]
   }

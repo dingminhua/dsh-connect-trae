@@ -79,6 +79,7 @@ export interface TraeRowClaim {
   /** False once the click can do nothing more: render the outcome, not a button. */
   claimable: boolean
   settled: 'claimed' | 'device' | undefined
+  statusError?: string
 }
 
 export interface TraeAccountPanelProps {
@@ -233,6 +234,9 @@ function ClaimCell({ claim, onClaim, t }: {
   // Nothing left to do: a disabled "already claimed" button restates the status
   // line above it, in grey, forever. Say what happened in the cell instead.
   if (!claim.claimable) {
+    if (claim.statusError !== undefined) {
+      return <span className="dsm-trae-account-checkin-state dsm-trae-account-status-error" role="status">{claim.statusError}</span>
+    }
     return (
       <span className="dsm-trae-account-checkin-state">
         {claim.settled === 'claimed' ? t('row.poolCheckedIn') : t('row.poolDeviceUsed')}

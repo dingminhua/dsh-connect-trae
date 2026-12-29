@@ -4,7 +4,7 @@
 
 ## 与 Trae 接入相关的参考项目
 
-本项目在设计与实现过程中参考了以下与 Trae 接入直接相关的开源项目，主要用于**架构模式与上游协议研究**。其中 `dsh-trae-api` 与 `laojichao/trae-local-api` 仅作为协议调研线索；`trae2api-hub` 的 agent-v3 实现由本项目适配为 TypeScript，并按下方 MIT 许可保留版权与许可文本。除该明确标注的适配部分外，本项目代码不构成对参考项目源码的再分发。
+本项目在设计与实现过程中参考了以下与 Trae 接入直接相关的开源项目，主要用于**架构模式与上游协议研究**。其中 `dsh-trae-api` 与 `laojichao/trae-local-api` 仅作为协议调研线索；`trae2api-hub` 的 agent-v3 实现与 `magpie-community/opencode-trae-auth` 的 agent-v5 实现由本项目适配为 TypeScript，并按下方 MIT 许可保留版权与许可文本。除这些明确标注的适配部分外，本项目代码不构成对参考项目源码的再分发。
 
 | 参考项目 | 仓库 | 参考内容 | 许可证 |
 | --- | --- | --- | --- |
@@ -18,7 +18,7 @@
 缓存字段兼容处理参考了 `rockswang/wild-work` 的字段归一化思路，由本项目独立实现；该处理不推断缺失计数，也不将缓存统计直接认定为实际扣费。
 
 - `dsh-trae-api` 使用 **MIT** 宽松许可，与项目自身的 MIT 许可证兼容；`laojichao/trae-local-api` 未声明许可证（保留所有权利），本项目仅将其作为协议调研线索，未复制、修改或分发其代码。
-- MIT 许可要求保留上游版权声明。`dsh-trae-api` 与 `laojichao/trae-local-api` 仅作为协议调研线索，未复制、修改或分发其代码；`trae2api-hub` 的 agent-v3 适配部分按下方 MIT 许可分发，版权与许可文本随包保留。
+- MIT 许可要求保留上游版权声明。`dsh-trae-api` 与 `laojichao/trae-local-api` 仅作为协议调研线索，未复制、修改或分发其代码；`trae2api-hub` 的 agent-v3 适配部分与 `magpie-community/opencode-trae-auth` 的 agent-v5 适配部分按下方 MIT 许可分发，版权与许可文本随包保留。
 - 若后续引入新的与 Trae 接入相关的依赖或复用其他项目的代码，必须在引入时同步更新本文件，并遵守对应许可证的署名与声明要求。
 
 ## trae2api-hub MIT License

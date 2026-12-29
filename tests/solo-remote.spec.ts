@@ -316,6 +316,88 @@ describe('catalog host fallback', () => {
       expect(fetchImpl.mock.calls.map(([url]) => String(url))).toHaveLength(2)
     })
 
+    it('uses the enterprise directory as a fallback when every consumer host fails', async () => {
+      const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+        const target = String(url)
+        if (target.startsWith(TENANT)) {
+          return new Response(JSON.stringify({ code: 0, data: { list: [{ function: 'solo_work_remote', models: [{ name: 'tenant-model', display_name: 'Tenant Model' }] }] } }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ code: 995000, message: 'internal server error' }), { status: 500 })
+      })
+      const client = new TraeSoloRemoteCatalogClient({
+        credential: async () => tenantCredential,
+        unionBaseUrls: [TENANT],
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })
+      await expect(client.fetchModels()).resolves.toMatchObject([{ id: 'tenant-model' }])
+      const urls = fetchImpl.mock.calls.map(([url]) => String(url))
+      expect(urls[0]).toContain('https://solo.trae.cn/')
+      expect(urls[1]).toContain('https://trae-api-cn.mchost.guru/')
+      expect(urls[2]).toContain(TENANT)
+      expect(urls).toHaveLength(3)
+    })
+
+    it('does not request a failed enterprise candidate twice when a consumer mirror succeeds', async () => {
+      const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+        const target = String(url)
+        if (target.startsWith('https://trae-api-cn.mchost.guru/')) {
+          return new Response(JSON.stringify({ code: 0, data: { list: [{ function: 'solo_work_remote', models: [{ name: 'mirror-model', display_name: 'Mirror Model' }] }] } }), { status: 200 })
+        }
+        return new Response('boom', { status: 500 })
+      })
+      const client = new TraeSoloRemoteCatalogClient({
+        credential: async () => tenantCredential,
+        unionBaseUrls: [TENANT],
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })
+      await expect(client.fetchModels()).resolves.toMatchObject([{ id: 'mirror-model' }])
+      const urls = fetchImpl.mock.calls.map(([url]) => String(url))
+      expect(urls.filter(url => url.startsWith(TENANT))).toHaveLength(1)
+      expect(urls).toHaveLength(3)
+    })
+
+    it('keeps a healthy consumer mirror ahead of the enterprise directory and still unions tenant rows', async () => {
+      const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+        const target = String(url)
+        if (target.startsWith('https://solo.trae.cn/')) return new Response('boom', { status: 500 })
+        const name = target.startsWith('https://trae-api-cn.mchost.guru/') ? 'mirror-model' : 'tenant-model'
+        return new Response(JSON.stringify({ code: 0, data: { list: [{ function: 'solo_work_remote', models: [{ name, display_name: name }] }] } }), { status: 200 })
+      })
+      const client = new TraeSoloRemoteCatalogClient({
+        credential: async () => tenantCredential,
+        unionBaseUrls: [TENANT],
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })
+      const models = await client.fetchModels()
+      expect(models.map(model => model.id).sort()).toEqual(['mirror-model', 'tenant-model'])
+      const urls = fetchImpl.mock.calls.map(([url]) => String(url))
+      expect(urls[0]).toContain('https://solo.trae.cn/')
+      expect(urls[1]).toContain('https://trae-api-cn.mchost.guru/')
+      expect(urls[2]).toContain(TENANT)
+    })
+
+    it('never reuses a remembered enterprise host for a later personal credential', async () => {
+      let current: TraeCredential = tenantCredential
+      const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+        const target = String(url)
+        if (target.startsWith(TENANT)) {
+          return new Response(JSON.stringify({ code: 0, data: { list: [{ function: 'solo_work_remote', models: [{ name: 'tenant-model', display_name: 'Tenant Model' }] }] } }), { status: 200 })
+        }
+        if (current.tenantId !== undefined && !target.startsWith(TENANT)) return new Response('boom', { status: 500 })
+        return new Response(JSON.stringify({ code: 0, data: { list: [{ function: 'solo_work_remote', models: [{ name: 'personal-model', display_name: 'Personal Model' }] }] } }), { status: 200 })
+      })
+      const client = new TraeSoloRemoteCatalogClient({
+        credential: async () => current,
+        unionBaseUrls: [TENANT],
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })
+      await expect(client.fetchModels()).resolves.toMatchObject([{ id: 'tenant-model' }])
+      current = credential
+      fetchImpl.mockClear()
+      await expect(client.fetchModels()).resolves.toMatchObject([{ id: 'personal-model' }])
+      expect(fetchImpl.mock.calls.some(([url]) => String(url).startsWith(TENANT))).toBe(false)
+    })
+
     it('never asks the extra host when the credential cannot use that pool', async () => {
       // A tenant host serves a tenant pool only. Asking it with a personal
       // credential can only spend a request to be told so: skip before the

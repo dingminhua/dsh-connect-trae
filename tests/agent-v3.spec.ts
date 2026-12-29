@@ -430,18 +430,75 @@ describe('agent-v3 through TraeSoloBridge', () => {
   })
 
   it('reports an incomplete agent-v3 terminal as a retryable server failure', async () => {
-    const { fetchImpl } = recordingFetch(() => agentV3Response([
+    const { fetchImpl, requests } = recordingFetch(() => agentV3Response([
       agentV3Event('turn_completion', { finish_reason: 'length', task_completion: false }),
     ]))
     const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
       model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
     }))
     expect(result).toMatchObject({ ok: false, status: 502, kind: 'server' })
+    expect(requests).toHaveLength(2)
+    const wire = (index: number): Record<string, any> => JSON.parse(decryptAgentV3Body(
+      requests[index]?.body ?? '', requests[index]?.headers['x-request-pin'] ?? '', requests[index]?.headers['x-requested-at'] ?? '',
+    ))
+    const firstWire = wire(0)
+    const secondWire = wire(1)
+    delete firstWire['session_id']
+    delete secondWire['session_id']
+    delete firstWire['user_input']['id']
+    delete secondWire['user_input']['id']
+    expect(secondWire).toEqual(firstWire)
     if (!result.ok) {
       expect(result.message).toContain('finish_reason=length')
       expect(result.message).toContain('task_completion=false')
       expect(result.message).toContain('Trae returned an incomplete response')
     }
+  })
+
+  it('silently retries one incomplete agent-v3 response with the exact same prepared body', async () => {
+    const bodies: string[] = []
+    const pins: string[] = []
+    const times: string[] = []
+    const fetchImpl = (async (_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      bodies.push(String(init?.body ?? ''))
+      pins.push(new Headers(init?.headers).get('x-request-pin') ?? '')
+      times.push(new Headers(init?.headers).get('x-requested-at') ?? '')
+      return bodies.length === 1
+        ? agentV3Response([agentV3Event('turn_completion', { finish_reason: 'length', task_completion: false })])
+        : agentV3Response([
+          agentV3Event('thought', { thought: 'pong' }),
+          agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true }),
+        ])
+    }) as typeof fetch
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(await result.response.text()).toContain('pong')
+    expect(bodies).toHaveLength(2)
+    const firstWire = JSON.parse(decryptAgentV3Body(bodies[0]!, pins[0]!, times[0]!)) as Record<string, any>
+    const secondWire = JSON.parse(decryptAgentV3Body(bodies[1]!, pins[1]!, times[1]!)) as Record<string, any>
+    delete firstWire['session_id']
+    delete secondWire['session_id']
+    delete firstWire['user_input']['id']
+    delete secondWire['user_input']['id']
+    expect(secondWire).toEqual(firstWire)
+  })
+
+  it('does not retry an incomplete response a second time when the retry is rate-limited', async () => {
+    const bodies: string[] = []
+    const fetchImpl = (async (_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      bodies.push(String(init?.body ?? ''))
+      return bodies.length === 1
+        ? agentV3Response([agentV3Event('turn_completion', { finish_reason: 'length', task_completion: false })])
+        : new Response(JSON.stringify({ code: 4011, message: 'rate limited' }), { status: 429 })
+    }) as typeof fetch
+    const result = await bridgeWithV3Only(fetchImpl).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 429, kind: 'soft_rate' })
+    expect(bodies).toHaveLength(2)
   })
 
   it('keeps the incomplete terminal details when reasoning already opened the stream', async () => {

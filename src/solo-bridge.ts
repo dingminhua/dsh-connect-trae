@@ -172,14 +172,30 @@ export function describeTraeFailure(failure: TraeFailure): string {
  * condition that is retryable by definition.
  */
 function classifyTraeFailure(failure: TraeFailure): { status: number; kind: TraeUpstreamErrorKind } {
+  if (typeof failure.extra === 'object' && failure.extra !== null) {
+    const continuationKind = (failure.extra as { v5ContinuationKind?: unknown }).v5ContinuationKind
+    if (continuationKind === 'authentication') return { status: 401, kind: 'authentication' }
+    if (continuationKind === 'soft_rate') return { status: 429, kind: 'soft_rate' }
+    if (continuationKind === 'server') return { status: 502, kind: 'server' }
+    if (continuationKind === 'client') return { status: 400, kind: 'client' }
+  }
   if (typeof failure.extra === 'object' && failure.extra !== null
-    && (failure.extra as { agentV3Incomplete?: unknown }).agentV3Incomplete === true) {
+    && ((failure.extra as { v5Stall?: unknown }).v5Stall === true || (failure.extra as { v5StreamError?: unknown }).v5StreamError === true)) {
+    return { status: 502, kind: 'server' }
+  }
+  if (isAgentV3IncompleteFailure(failure)) {
     return { status: 502, kind: 'server' }
   }
   if (failure.code === 1001) return { status: 401, kind: 'authentication' }
   if (failure.code === 1005 || failure.code === 4008) return { status: 402, kind: 'hard_credit' }
   if (failure.code === 3004 || failure.code === 4011 || failure.code === 4017) return { status: 429, kind: 'soft_rate' }
   return { status: 400, kind: 'client' }
+}
+
+/** Whether an empty upstream turn is safe to replay before any bytes reach the client. */
+function isAgentV3IncompleteFailure(failure: TraeFailure): boolean {
+  return typeof failure.extra === 'object' && failure.extra !== null
+    && (failure.extra as { agentV3Incomplete?: unknown }).agentV3Incomplete === true
 }
 
 /**
@@ -926,7 +942,12 @@ async function openTraeSource(response: Response): Promise<
         const failure = traeFailureOf(decoded)
         if (failure !== undefined) {
           await reader.cancel().catch(() => {})
-          return { ok: false, ...classifyTraeFailure(failure), message: describeTraeFailure(failure) }
+          return {
+            ok: false,
+            ...classifyTraeFailure(failure),
+            message: describeTraeFailure(failure),
+            ...isAgentV3IncompleteFailure(failure) ? { incomplete: true } : {},
+          }
         }
         if (decoded.type === 'delta') {
           // Text is judged below, after every event in this chunk has been
@@ -1292,7 +1313,18 @@ export class TraeSoloBridge implements TraeUpstreamClient {
     const first = await this.upstream.chatStream(prepared, signal)
     if (!first.ok) return first
     const answered = await bridgeTraeSoloStreamOrFail(first.response, model, this.log, sessionUsage)
-    if (!answered.ok || answered.residueOnly !== true) return answered
+    if (!answered.ok) {
+      if (answered.incomplete !== true || signal?.aborted === true) return answered
+      // Issue #165: an empty agent-v3 turn is an upstream conclusion about that
+      // one attempt, not a bad request. The peek caught it before a single byte
+      // reached the client, so replay the SAME prepared body once. Re-running
+      // model-id mapping could ask a different wire model on the retry.
+      this.log?.('issue #165: agent-v3 returned an incomplete empty turn, retrying once', { model })
+      const second = await this.upstream.chatStream(prepared, signal)
+      if (!second.ok) return second
+      return await bridgeTraeSoloStreamOrFail(second.response, model, this.log, sessionUsage)
+    }
+    if (answered.residueOnly !== true) return answered
     /**
      * Issue #118: the model answered with nothing but its own tool-call markup,
      * which reached the client as a visible message and ended the turn.
