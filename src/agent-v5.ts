@@ -629,11 +629,17 @@ function unwrapCalls(
 function classifyV5Failure(status: number, body: string): { status: number, kind: TraeUpstreamErrorKind } | undefined {
   let code: unknown
   try { code = (JSON.parse(body) as Record<string, unknown>)['code'] } catch { /* non-json */ }
-  // 404 (host without v5) or V5's own "this model is not on solo_agent here"
-  // (5900000) are route/endpoint facts: tell the caller to fall back.
+  // 404 (host without v5), V5's own "this model is not on solo_agent here"
+  // (5900000), and a 403 U002 channel refusal all tell the caller to try the
+  // next transport; the same credential may still be admitted by agent-v3.
   if (status === 404 || code === 5900000 || code === '5900000') return undefined
   if (status === 401) return { status: 401, kind: 'authentication' }
-  if (status === 401 || status === 403) {
+  if (status === 403) {
+    // Only the measured U002 shape is channel-scoped: the same credential can
+    // still be admitted by agent-v3 (issue #170). A generic 403/4011 rate limit
+    // must NOT be replayed through two more transports.
+    const u002 = (code === 4011 || code === '4011') && /U002|access_rejected/i.test(body)
+    if (u002) return undefined
     if (/4011|access_rejected/i.test(body)) return { status: 429, kind: 'soft_rate' }
     if (code === 1001 || code === '1001') return { status: 401, kind: 'authentication' }
     return { status: 403, kind: 'client' }
@@ -748,6 +754,13 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             const ev = eventName || String(d['event'] ?? d['type'] ?? '')
             eventName = ''
             if (PROGRESS_EVENTS.has(ev)) lastProgress = Date.now()
+            // v5 multiplexes internal sub-agent runs into the parent SSE. Their
+            // history, text, tools and completion frames are not the parent's
+            // answer; forwarding them can leak sub-agent noise into the main
+            // conversation or corrupt the parent's tool/context bookkeeping
+            // (issue #168). Child-local usage is not parent aggregate usage, so
+            // internal frames are skipped in their entirety.
+            if (d['parent_agent_run_id']) return
             if (ev === 'error') {
               streamErr = { code: d['code'], message: String(d['message'] ?? d['msg'] ?? 'Trae v5 returned an error') }
             } else if (ev === 'context_config') {
@@ -874,10 +887,12 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             return
           }
           if (searches.length > 0 && real.length > 0) {
-            emitError('Trae v5 mixed tool discovery with a client tool call; the turn was not executed', 'V5_MIXED_TOOL_CALL')
-            closed = true
-            controller.close()
-            return
+            // ToolSearch is only an internal discovery step. When the same
+            // round already contains a real client tool, deliver that tool and
+            // abandon this short-lived server context; the next DSH turn starts
+            // a fresh v5 request with the full transcript, so no dangling
+            // ToolSearch receipt is reused (issue #169).
+            context.log?.('issue #169: mixed v5 discovery round; delivering real tools without an extra discovery continuation', { searches: searches.length, tools: real.length })
           }
 
           if (finishReason === 'tool_calls' && searches.length > 0 && real.length === 0) {

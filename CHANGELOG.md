@@ -1,5 +1,41 @@
 # Changelog
 
+## 4.20.7 (2026-12-30)
+
+### Fixes
+
+#### v5 的 403 U002 拒绝回退 agent-v3（issue #170）
+
+同一账号、同一 token、同一模型在 `agent-v5/generate` 返回 `403 4011
+access_rejected [U002]`、但 `agent-v3/create_agent_task` 返回 200 时，4.20.6 会把
+v5 的拒绝当成最终 `429 soft_rate`，没有尝试 v3。现在 403 U002 视为该通道不可用，
+继续走 v3 / legacy；真正的 HTTP 429 仍是最终限流失败，不会重放。若 v3 与 legacy
+也都拒绝，最终仍如实报告 `429 soft_rate`，账号不会被标成凭据失效。
+
+#### ToolSearch 与真实工具同轮不再整轮丢弃（issue #169）
+
+v5 偶尔会在同一轮同时返回 `ToolSearch` 与已声明工具的真实调用。4.20.6 的
+`V5_MIXED_TOOL_CALL` 守卫会丢弃整轮，导致网页搜索等任务必失败。现在真实工具调用
+正常下发；同轮 ToolSearch 只作为发现步骤跳过，不再发起额外的内部续轮。DSH 的
+下一次请求本来就会用完整 transcript 新建 v5 请求，因此不会复用这个被放弃的
+短期服务端 context，也不会留下悬空的 ToolSearch 回执。`finish_reason=stop` 但
+确有真实工具调用时仍按 `tool_calls` 下发，避免静默丢活。
+
+#### 过滤 v5 内部子智能体事件（issue #168）
+
+v5 会把内部子智能体的 `history`、正文、工具调用与 `request_completion` 复用父级
+SSE。4.20.6 会把这些帧一并转发，既可能把子任务内容混进主任务，也可能用子任务
+history 污染父级工具/context 记账。现在除聚合 `token_usage` 外，所有带
+`parent_agent_run_id` 的内部事件都跳过，只把父级 run 的正文、工具与终态交给 DSH。
+
+### Docs
+
+- 明确 `cache_read_token` / `cache_read_input_tokens` 为 0 时不能仅凭扣费金额推断
+  缓存命中；插件只报告上游权威计数，不按价格差估算（issue #167）。
+
+验证：`pnpm run check` 138 个文件 / 1845 个测试通过；真实 CN v5 文本与工具调用
+冒烟通过。
+
 ## 4.20.6 (2026-12-29)
 
 ### Features

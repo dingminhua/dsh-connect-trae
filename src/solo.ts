@@ -515,7 +515,8 @@ export class TraeSoloUpstreamClient {
       // Trae CN's official client moved its main conversation to agent-v5
       // (`/api/agent/v5/generate`); v3 endpoints answer third-party clients
       // with 4011/U002 since 2026-12-26. Try v5 first, then fall back to v3 and
-      // legacy llm_utils_chat only when v5 cannot serve this model/endpoint.
+      // legacy llm_utils_chat when v5 cannot serve this model/endpoint or
+      // rejects this channel with U002 while v3 may still admit it.
       const v5 = await runTraeAgentV5Chat({ options: this.options, fetchImpl: this.fetchImpl }, bodyJson, signal)
       if (v5 !== undefined) return v5
       const result = await runTraeAgentV3Chat({ options: this.options, fetchImpl: this.fetchImpl }, bodyJson, signal)

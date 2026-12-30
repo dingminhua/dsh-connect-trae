@@ -202,6 +202,47 @@ describe('runTraeAgentV5Chat', () => {
     expect(callUrl).toBe('https://trae-api-cn.mchost.guru/api/agent/v5/generate')
   })
 
+  it('ignores internal sub-agent events until the parent run completes', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('history', { parent_agent_run_id: 'sub_1', history: { history_id: 'hist_sub' } }),
+      agentV3ishEvent('output_text_delta', { parent_agent_run_id: 'sub_1', delta: 'SUBAGENT_NOISE' }),
+      agentV3ishEvent('tool_call_delta', { parent_agent_run_id: 'sub_1', tool_call_id: 'sub_call', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' }),
+      agentV3ishEvent('token_usage', { parent_agent_run_id: 'sub_1', prompt_tokens: 999, completion_tokens: 999 }),
+      agentV3ishEvent('request_completion', { parent_agent_run_id: 'sub_1', status: 'completed', finish_reason: 'stop' }),
+      agentV3ishEvent('output_text_delta', { delta: 'parent answer' }),
+      agentV3ishEvent('token_usage', { prompt_tokens: 5, completion_tokens: 1 }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'stop' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('parent answer')
+    expect(text).not.toContain('SUBAGENT_NOISE')
+    expect(text).not.toContain('sub_call')
+    expect(text).toContain('"finish_reason":"stop"')
+    expect(text).toContain('"prompt_tokens":5')
+    expect(text).not.toContain('999')
+  })
+
+  it('does not turn a child completion plus parent EOF into a successful stop', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('request_completion', { parent_agent_run_id: 'sub_1', status: 'completed', finish_reason: 'stop' }),
+      agentV3ishEvent('output_text_delta', { delta: 'partial parent answer' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('partial parent answer')
+    expect(text).toContain('V5_STALL')
+    expect(text).not.toContain('"finish_reason":"stop"')
+  })
+
   it('unwraps DeferExecuteTool calls into declared client tool calls', async () => {
     const fetchImpl = vi.fn(async () => sse([
       agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: 'DeferExecuteTool', arguments_delta: '{"toolName":"bash","params":{"command":"echo ' }),
@@ -278,13 +319,115 @@ describe('runTraeAgentV5Chat', () => {
   })
 
   it('returns soft_rate on 4011/4019/402 and never loops on an honest 429', async () => {
-    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ code: 4011, message: 'access_rejected [U002]' }), { status: 403 })) as unknown as typeof fetch
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ code: 4011, message: 'access_rejected [U002]' }), { status: 429 })) as unknown as typeof fetch
     const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
       model: 'kimi-k3.2-flash',
       messages: [{ role: 'user', content: 'hi' }],
     }))
     expect(result).toMatchObject({ ok: false, kind: 'soft_rate' })
     expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns undefined on a 403 U002 refusal so the caller can try agent-v3', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ code: 4011, message: 'access_rejected [U002]' }), { status: 403 })) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result).toBeUndefined()
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a generic 403/4011 rate limit final instead of replaying other transports', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ code: 4011, message: 'rate limited' }), { status: 403 })) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 429, kind: 'soft_rate' })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['tool_calls', 'stop'] as const)('delivers real tools from a mixed discovery round ending in %s', async finishReason => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'search_1', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' }),
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'call_1', tool_name: 'DeferExecuteTool', arguments_delta: '{"toolName":"bash","params":{"command":"echo hi"}}' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: finishReason }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('"name":"bash"')
+    expect(text).toContain('"finish_reason":"tool_calls"')
+    expect(text).not.toContain('V5_MIXED_TOOL_CALL')
+    expect(text).not.toContain('search_1')
+    expect(text).not.toContain('ToolSearch')
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a hard finish reason for a mixed discovery round without executing tools', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'search_1', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' }),
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'call_1', tool_name: 'DeferExecuteTool', arguments_delta: '{"toolName":"bash","params":{"command":"echo hi"}}' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'network_error' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('"finish_reason":"network_error"')
+    expect(text).not.toContain('"tool_calls"')
+  })
+
+  it('starts a fresh v5 context on the next DSH turn after a mixed tool round', async () => {
+    const calls: Array<{ body: string; headers: Record<string, string> }> = []
+    const responses = [
+      sse([
+        agentV3ishEvent('context_config', { context_id: 'ctx_mixed' }),
+        agentV3ishEvent('history', { history: { history_id: 'hist_mixed', conversation_id: 'conv_mixed', agent_run_id: 'arun_mixed' } }),
+        agentV3ishEvent('tool_call_delta', { tool_call_id: 'search_1', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' }),
+        agentV3ishEvent('tool_call_delta', { tool_call_id: 'call_1', tool_name: 'DeferExecuteTool', arguments_delta: '{"toolName":"bash","params":{"command":"echo hi"}}' }),
+        agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+      ]),
+      sse([agentV3ishEvent('output_text_delta', { delta: 'done' }), agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'stop' })]),
+    ]
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls.push({ body: String(init?.body ?? ''), headers: (init?.headers ?? {}) as Record<string, string> })
+      return responses.shift() ?? new Response('empty', { status: 500 })
+    }) as unknown as typeof fetch
+    const client = clientWithFetch(fetchImpl)
+    const tools = [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }]
+    const first = await runTraeAgentV5Chat(client, JSON.stringify({ model: 'kimi-k3.2-flash', messages: [{ role: 'user', content: 'hi' }], tools }))
+    expect(first?.ok).toBe(true)
+    if (first === undefined || !first.ok) return
+    expect(await readSsePayload(first.response)).toContain('"name":"bash"')
+    const second = await runTraeAgentV5Chat(client, JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'bash', arguments: '{"command":"echo hi"}' } }] },
+        { role: 'tool', tool_call_id: 'call_1', name: 'bash', content: 'hi' },
+      ],
+      tools,
+    }))
+    expect(second?.ok).toBe(true)
+    if (second === undefined || !second.ok) return
+    expect(await readSsePayload(second.response)).toContain('done')
+    const decrypt = (index: number): Record<string, any> => JSON.parse(unsealAgentV5BodyForTest(
+      calls[index]!.body, calls[index]!.headers['x-request-pin'] ?? '', calls[index]!.headers['x-requested-at'] ?? '',
+    ))
+    const firstBody = decrypt(0)
+    const secondBody = decrypt(1)
+    expect(secondBody['history_id_list']).toEqual([])
+    expect(secondBody).not.toHaveProperty('context_id')
+    expect(secondBody['turn']['conversation_id']).not.toBe(firstBody['turn']['conversation_id'])
   })
 
   it('never forwards a tool call that the client did not declare', async () => {

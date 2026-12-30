@@ -743,6 +743,62 @@ describe('agent-v3 fallbacks and errors', () => {
     expect(calls[2]).toContain('/api/agent/v3/llm_utils_chat')
   })
 
+  it('falls back to agent-v3 when agent-v5 rejects the same credential with 403 U002', async () => {
+    const calls: string[] = []
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      calls.push(url)
+      if (url.includes('/api/agent/v5/generate')) {
+        return new Response(JSON.stringify({ code: 4011, message: 'access_rejected [U002]' }), { status: 403 })
+      }
+      return agentV3Response([
+        agentV3Event('thought', { thought: 'v3-pong' }),
+        agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true }),
+      ])
+    }) as typeof fetch
+    const result = await new TraeSoloBridge(agentV3Client(fetchImpl)).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'ping' }],
+    }))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(await result.response.text()).toContain('v3-pong')
+    expect(calls).toHaveLength(2)
+    expect(calls[0]).toContain('/api/agent/v5/generate')
+    expect(calls[1]).toContain('/api/agent/v3/create_agent_task')
+  })
+
+  it('reports soft_rate only after v5, v3 and legacy all reject with U002', async () => {
+    const calls: string[] = []
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0]) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      calls.push(url)
+      return new Response(JSON.stringify({ code: 4011, message: 'access_rejected [U002]' }), { status: 403 })
+    }) as typeof fetch
+    const result = await new TraeSoloBridge(agentV3Client(fetchImpl)).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'ping' }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 429, kind: 'soft_rate' })
+    expect(calls).toHaveLength(3)
+    expect(calls[0]).toContain('/api/agent/v5/generate')
+    expect(calls[1]).toContain('/api/agent/v3/create_agent_task')
+    expect(calls[2]).toContain('/api/agent/v3/llm_utils_chat')
+  })
+
+  it('does not replay an honest v5 429 through v3 or legacy', async () => {
+    const calls: string[] = []
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0]) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      calls.push(url)
+      return new Response(JSON.stringify({ code: 4011, message: 'rate limited' }), { status: 429 })
+    }) as typeof fetch
+    const result = await new TraeSoloBridge(agentV3Client(fetchImpl)).chatStream(JSON.stringify({
+      model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'ping' }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 429, kind: 'soft_rate' })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toContain('/api/agent/v5/generate')
+  })
+
   it('sends X-Helios and X-Medusa and >= 10 available_tool_list entries for admission', async () => {
     const { fetchImpl, requests } = recordingFetch(() => agentV3Response([
       agentV3Event('thought', { thought: 'pong' }), agentV3Event('turn_completion', { finish_reason: 'stop', task_completion: true }),
