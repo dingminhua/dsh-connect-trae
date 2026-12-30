@@ -1,4 +1,4 @@
-import { request } from 'node:http'
+import { Agent, request } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
 import { TraeCatalog } from '../src/catalog.ts'
 import { createTraeShim, type TraeShim } from '../src/shim.ts'
@@ -18,9 +18,9 @@ async function start(client?: TraeUpstreamClient): Promise<TraeShim> {
   return shim
 }
 
-function raw(port: number, options: { method?: string; path?: string; headers?: Record<string, string>; body?: string }) {
+function raw(port: number, options: { method?: string; path?: string; headers?: Record<string, string>; body?: string; agent?: Agent }) {
   return new Promise<{ status: number; body: string }>((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port, method: options.method ?? 'GET', path: options.path ?? '/', headers: options.headers }, res => {
+    const req = request({ host: '127.0.0.1', port, method: options.method ?? 'GET', path: options.path ?? '/', headers: options.headers, agent: options.agent }, res => {
       const chunks: Buffer[] = []
       res.on('data', chunk => chunks.push(chunk))
       res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }))
@@ -114,6 +114,46 @@ describe('Trae loopback shim', () => {
     req.destroy()
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(seenSignal?.aborted).toBe(true)
+  })
+
+  it('does not leak close listeners across requests on a keep-alive socket', async () => {
+    const shim = await start({
+      async chatStream() {
+        return {
+          ok: true,
+          response: new Response(new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('data: {"choices":[]}\n\n'))
+              controller.close()
+            },
+          }), { headers: { 'content-type': 'text/event-stream' } }),
+        }
+      },
+    })
+    const port = Number(new URL(shim.baseUrl()).port)
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 })
+    const warnings: Error[] = []
+    const onWarning = (warning: Error): void => {
+      if (warning.name === 'MaxListenersExceededWarning') warnings.push(warning)
+    }
+    process.on('warning', onWarning)
+    try {
+      for (let i = 0; i < 25; i += 1) {
+        const response = await raw(port, {
+          method: 'POST',
+          path: '/v1/chat/completions',
+          headers: { host: `127.0.0.1:${port}`, 'content-type': 'application/json', authorization: `Bearer ${shim.token()}` },
+          body: '{}',
+          agent,
+        })
+        expect(response.status).toBe(200)
+      }
+      await new Promise(resolve => setTimeout(resolve, 20))
+    } finally {
+      agent.destroy()
+      process.off('warning', onWarning)
+    }
+    expect(warnings).toHaveLength(0)
   })
 
   /**

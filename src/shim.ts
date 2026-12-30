@@ -320,8 +320,15 @@ export function createTraeShim(options: TraeShimOptions): TraeShim {
         })
         const controller = new AbortController()
         const abort = (): void => controller.abort()
+        const socket = req.socket
         req.once('aborted', abort)
-        req.socket.once('close', abort)
+        socket.once('close', abort)
+        // A keep-alive socket serves many requests, so its listeners must not
+        // outlive the response that added them.
+        res.once('close', () => {
+          socket.off('close', abort)
+          req.off('aborted', abort)
+        })
         const result = await chatWithFailover(route, raw, controller.signal)
         if (result.kind === 'failed') return writeError(res, result.status, result.code, result.message)
         res.writeHead(200, {
