@@ -14,6 +14,8 @@ import { describeFetchError } from '../src/fetch-error.ts'
 import { TraeRawChatUpstreamClient } from '../src/raw-upstream.ts'
 import { TraeSoloUpstreamClient } from '../src/solo.ts'
 import { bridgeTraeSoloStreamOrFail } from '../src/solo-bridge.ts'
+import { runTraeAgentV3Chat, translateAgentV3Response } from '../src/agent-v3.ts'
+import { runTraeAgentV5Chat } from '../src/agent-v5.ts'
 
 const credential: TraeCredential = { accessToken: 'at', userId: 'uid', host: 'https://host', expiresAtMs: Date.now() + 1000, edition: 'cn', source: 'desktop' }
 const identity: TraeIdentity = { edition: 'cn', machineId: 'machine', deviceId: 'device', platform: 'darwin' }
@@ -67,7 +69,7 @@ describe('transport error wiring (#107)', () => {
     expect(result.ok).toBe(false)
     if (result.ok) throw new Error('expected a transport failure')
     expect(result.status).toBe(0)
-    expect(result.kind).toBe('server')
+    expect(result.kind).toBe('transport')
     expect(result.message).toContain('[ECONNRESET]')
   })
 
@@ -82,7 +84,7 @@ describe('transport error wiring (#107)', () => {
     expect(result.ok).toBe(false)
     if (result.ok) throw new Error('expected a transport failure')
     expect(result.status).toBe(0)
-    expect(result.kind).toBe('server')
+    expect(result.kind).toBe('transport')
     expect(result.message).toContain('[ENOTFOUND]')
   })
 
@@ -94,7 +96,82 @@ describe('transport error wiring (#107)', () => {
     expect(result.ok).toBe(false)
     if (result.ok) throw new Error('expected a transport failure')
     expect(result.status).toBe(0)
-    expect(result.kind).toBe('server')
+    expect(result.kind).toBe('transport')
     expect(result.message).toContain('[ECONNREFUSED]')
+  })
+
+  it('agent-v3 stream read failures stay transport instead of becoming server probes', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.error(fetchError('ECONNRESET')) },
+    })
+    const upstream = translateAgentV3Response(new Response(body, { status: 200 }), new Set<string>())
+    const result = await bridgeTraeSoloStreamOrFail(upstream, 'm')
+    expect(result).toMatchObject({ ok: false, status: 502, kind: 'transport' })
+    expect(result.ok === false && result.message).toContain('[ECONNRESET]')
+  })
+
+  it.each([
+    ['agent-v3', runTraeAgentV3Chat],
+    ['agent-v5', runTraeAgentV5Chat],
+  ] as const)('%s preserves the fetch cause and classifies it as transport', async (_label, run) => {
+    const client = {
+      options: { credential: async () => credential, identity: async () => identity, route: 'solo' as const },
+      fetchImpl: vi.fn(async () => { throw fetchError('ENOTFOUND') }) as unknown as typeof fetch,
+    }
+    const result = await run(client, JSON.stringify({ model: 'glm-5.2', messages: [{ role: 'user', content: 'hi' }] }))
+    expect(result).toMatchObject({ ok: false, status: 0, kind: 'transport' })
+    expect(result?.ok === false && result.message).toContain('[ENOTFOUND]')
+  })
+
+  it.each([
+    ['agent-v3', runTraeAgentV3Chat],
+    ['agent-v5', runTraeAgentV5Chat],
+  ] as const)('%s classifies an image-upload fetch rejection as transport', async (_label, run) => {
+    const client = {
+      options: { credential: async () => credential, identity: async () => identity, route: 'solo' as const },
+      fetchImpl: vi.fn(async () => { throw fetchError('ECONNRESET') }) as unknown as typeof fetch,
+    }
+    const result = await run(client, JSON.stringify({
+      model: 'glm-5.2',
+      messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==' } }] }],
+    }))
+    expect(result).toMatchObject({ ok: false, kind: 'transport' })
+    expect(result?.ok === false && result.message).toContain('[ECONNRESET]')
+  })
+
+  it.each([
+    ['agent-v3', runTraeAgentV3Chat],
+    ['agent-v5', runTraeAgentV5Chat],
+  ] as const)('%s classifies an image-upload body read failure as transport', async (_label, run) => {
+    const client = {
+      options: { credential: async () => credential, identity: async () => identity, route: 'solo' as const },
+      fetchImpl: vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) { controller.error(fetchError('ECONNRESET')) },
+      }), { status: 200 })) as unknown as typeof fetch,
+    }
+    const result = await run(client, JSON.stringify({
+      model: 'glm-5.2',
+      messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==' } }] }],
+    }))
+    expect(result).toMatchObject({ ok: false, kind: 'transport' })
+    expect(result?.ok === false && result.message).toContain('[ECONNRESET]')
+  })
+
+  it.each([
+    ['agent-v3', runTraeAgentV3Chat],
+    ['agent-v5', runTraeAgentV5Chat],
+  ] as const)('%s classifies an image-upload error-body read failure as transport', async (_label, run) => {
+    const client = {
+      options: { credential: async () => credential, identity: async () => identity, route: 'solo' as const },
+      fetchImpl: vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) { controller.error(fetchError('ECONNRESET')) },
+      }), { status: 500 })) as unknown as typeof fetch,
+    }
+    const result = await run(client, JSON.stringify({
+      model: 'glm-5.2',
+      messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==' } }] }],
+    }))
+    expect(result).toMatchObject({ ok: false, kind: 'transport' })
+    expect(result?.ok === false && result.message).toContain('[ECONNRESET]')
   })
 })

@@ -31,6 +31,7 @@ import { traeAccountId, type TraeCredential } from './auth.ts'
 import type { TraeIdentity } from './identity.ts'
 import { buildTraeHeaders, traeEndpoint, TRAE_CN_AGENT_TASK_PATH } from './protocol.ts'
 import { normalizeTraeToolSchema } from './raw-chat.ts'
+import { describeFetchError } from './fetch-error.ts'
 import { regionOfCredential } from './region.ts'
 import type { TraeChatResult, TraeUpstreamErrorKind } from './upstream.ts'
 
@@ -378,11 +379,34 @@ export async function uploadAgentV3Image(
 
   const headers = { ...buildTraeHeaders(credential, identity, { route: 'solo', profile: 'model-detail' }), Accept: 'application/json' }
   const filename = `${randomUUID()}.${IMAGE_MIME_EXT[mime]}`
-  const metaResponse = await client.fetchImpl(traeEndpoint(TRAE_AGENT_V3_ORIGIN, TRAE_AGENT_V3_UPLOAD_URL_PATH), {
+  const fetchUpload = async (url: string, init: RequestInit): Promise<Response> => {
+    try {
+      return await client.fetchImpl(url, init)
+    } catch (error) {
+      throw new AgentV3ImageError(`image upload transport error: ${describeFetchError(error)}`, 502, 'transport')
+    }
+  }
+  const uploadHttpError = async (response: Response, label: string): Promise<AgentV3ImageError> => {
+    let text = ''
+    try {
+      text = (await response.text()).slice(0, 300)
+    } catch (error) {
+      throw new AgentV3ImageError(`image upload transport error: ${describeFetchError(error)}`, 502, 'transport')
+    }
+    return imageHttpError(label, response.status, text)
+  }
+  const metaResponse = await fetchUpload(traeEndpoint(TRAE_AGENT_V3_ORIGIN, TRAE_AGENT_V3_UPLOAD_URL_PATH), {
     method: 'POST', headers, body: JSON.stringify({ targets: [filename], biz_type: 'image' }), signal: signal ?? AbortSignal.timeout(60_000),
   })
-  if (!metaResponse.ok) throw imageHttpError('image upload URL request failed', metaResponse.status, (await metaResponse.text()).slice(0, 300))
-  const info = unwrapUploadEnvelope(await metaResponse.json())
+  if (!metaResponse.ok) throw await uploadHttpError(metaResponse, 'image upload URL request failed')
+  let metaJson: unknown
+  try {
+    metaJson = await metaResponse.json()
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new AgentV3ImageError('image upload URL response was not valid JSON', 502, 'server')
+    throw new AgentV3ImageError(`image upload transport error: ${describeFetchError(error)}`, 502, 'transport')
+  }
+  const info = unwrapUploadEnvelope(metaJson)
   const stores = Array.isArray(info['store_infos']) ? info['store_infos'] : []
   const store = asRecord(stores[0]) ?? {}
   const storeUri = asString(store['store_uri'] ?? store['storeUri']).trim()
@@ -397,14 +421,18 @@ export async function uploadAgentV3Image(
     const base = host.includes('://') ? host : `https://${host}`
     putUrl = `${base.replace(/\/+$/, '')}/${storeUri.replace(/^\/+/, '')}`
   }
-  const putResponse = await client.fetchImpl(putUrl, {
+  const putResponse = await fetchUpload(putUrl, {
     method: 'PUT',
     headers: { Authorization: auth, 'Content-CRC32': crc32Hex(bytes), 'Content-Type': mime },
     body: Uint8Array.from(bytes).buffer,
     signal: signal ?? AbortSignal.timeout(60_000),
   })
-  if (!putResponse.ok) throw imageHttpError('image upload failed', putResponse.status, (await putResponse.text()).slice(0, 300))
-  await putResponse.arrayBuffer()
+  if (!putResponse.ok) throw await uploadHttpError(putResponse, 'image upload failed')
+  try {
+    await putResponse.arrayBuffer()
+  } catch (error) {
+    throw new AgentV3ImageError(`image upload transport error: ${describeFetchError(error)}`, 502, 'transport')
+  }
   let imageId = override || storeUri
   try {
     const commit = await client.fetchImpl(traeEndpoint(TRAE_AGENT_V3_ORIGIN, TRAE_AGENT_V3_UPLOAD_COMMIT_PATH), {
@@ -1363,7 +1391,7 @@ export function translateAgentV3Response(response: Response, allowedNames: Reado
           finalize()
         }
       } catch (error) {
-        if (!errorSeen) emitError({ message: `agent-v3 stream error: ${error instanceof Error ? error.message : String(error)}` })
+        if (!errorSeen) emitError({ message: `agent-v3 stream error: ${describeFetchError(error)}`, extra: { transportError: true } })
       } finally {
         try {
           await reader.cancel()
@@ -1474,7 +1502,7 @@ export async function runTraeAgentV3Chat(
       signal: signal ?? AbortSignal.timeout(180_000),
     })
   } catch (error) {
-    return { ok: false, status: 0, kind: 'server', message: `transport error: ${String(error)}` }
+    return { ok: false, status: 0, kind: 'transport', message: `transport error: ${describeFetchError(error)}` }
   }
 
   if (!response.ok) {

@@ -67,6 +67,8 @@ export interface TraePoolTestRow {
   detail: string
   /** A time the upstream named, when it named one. */
   retryAtMs?: number
+  /** Transport failed before upstream answered; do not persist an account probe. */
+  transport?: boolean
 }
 
 /** One pool member as the batch runner addresses it. */
@@ -344,7 +346,7 @@ async function testOne(
     return { ...base, outcome: 'auth', detail: 'no stored credential for this account' }
   }
   const result = await probe(deps.chatFor, credential, modelId)
-  return { ...base, outcome: result.verdict, detail: result.detail }
+  return { ...base, outcome: result.verdict, detail: result.detail, ...result.transport === true ? { transport: true } : {} }
 }
 
 /**
@@ -403,7 +405,7 @@ export function probeUpdatesOf(
  * account, so it is kept.
  */
 function isTransportFailure(row: TraePoolTestRow): boolean {
-  return row.outcome === 'auth' && row.detail.startsWith('no stored credential')
+  return row.transport === true || (row.outcome === 'auth' && row.detail.startsWith('no stored credential'))
 }
 
 /** Carry an optional upstream sentence only when it says something. */

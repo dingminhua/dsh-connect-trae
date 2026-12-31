@@ -283,6 +283,7 @@ export function poolOutcomeForFailure(kind: string, message: string): TraePoolOu
     case 'hard_credit': return 'out-of-credit'
     case 'soft_rate': return 'rate-limited'
     case 'server': return 'unavailable'
+    case 'transport': return undefined
     case 'not_found': return 'not-found'
     case 'client': return 'failed'
     case 'unsupported': return 'failed'

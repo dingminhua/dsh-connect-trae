@@ -564,7 +564,7 @@ export class TraeSoloUpstreamClient {
         method: 'POST', headers, body: prepared, signal: signal ?? AbortSignal.timeout(120_000),
       })
     } catch (error: unknown) {
-      return { ok: false, status: 0, kind: 'server', message: `transport error: ${describeFetchError(error)}` }
+      return { ok: false, status: 0, kind: 'transport', message: `transport error: ${describeFetchError(error)}` }
     }
     if (response.ok) {
       /**

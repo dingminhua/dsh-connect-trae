@@ -442,6 +442,17 @@ describe('describeTraeFailure: readable in-stream failure text (issue #19)', () 
     expect(describeTraeFailure({ message: 'gone away' }))
       .toBe('Trae refused the request · upstream: gone away')
   })
+
+  it.each([
+    { agentV3Incomplete: true },
+    { v5Stall: true },
+    { v5StreamError: true },
+    { transportError: true },
+  ])('prefixes server-side in-stream failures with 502 for DSH retry classification', extra => {
+    const message = describeTraeFailure({ message: 'upstream detail', extra })
+    expect(message.startsWith('502: ')).toBe(true)
+    expect(message).toContain('upstream detail')
+  })
 })
 
 describe('bridgeTraeSoloStreamOrFail: an early refusal becomes a real error result (issue #19)', () => {

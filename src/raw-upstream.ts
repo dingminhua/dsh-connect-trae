@@ -100,7 +100,7 @@ export class TraeRawChatUpstreamClient {
         method: 'POST', headers, body: JSON.stringify(body), signal: signal ?? AbortSignal.timeout(30_000),
       })
     } catch (error: unknown) {
-      return { ok: false, status: 0, kind: 'server', message: `transport error: ${describeFetchError(error)}` }
+      return { ok: false, status: 0, kind: 'transport', message: `transport error: ${describeFetchError(error)}` }
     }
     if (response.ok) return { ok: true, response }
     const text = (await response.text()).slice(0, 1024)

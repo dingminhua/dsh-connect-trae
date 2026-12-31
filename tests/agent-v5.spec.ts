@@ -605,6 +605,61 @@ describe('runTraeAgentV5Chat', () => {
     expect(call).toBe(2)
   })
 
+  it('classifies a continuation fetch rejection as transport through the bridge', async () => {
+    const { TraeSoloUpstreamClient } = await import('../src/solo.ts')
+    const { TraeSoloBridge } = await import('../src/solo-bridge.ts')
+    const network = new TypeError('fetch failed')
+    Object.defineProperty(network, 'cause', { value: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) })
+    let call = 0
+    const fetchImpl = vi.fn(async () => {
+      call += 1
+      if (call === 1) {
+        return new Response([
+          `event: context_config\ndata: ${JSON.stringify({ context_id: 'ctx_transport' })}`,
+          `event: history\ndata: ${JSON.stringify({ history: { history_id: 'hist_transport', conversation_id: 'conv_transport', agent_run_id: 'arun_transport' } })}`,
+          `event: tool_call_delta\ndata: ${JSON.stringify({ tool_call_id: 'search_transport', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' })}`,
+          `event: request_completion\ndata: ${JSON.stringify({ status: 'completed', finish_reason: 'tool_calls' })}`,
+        ].join('\n\n') + '\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }
+      throw network
+    }) as unknown as typeof fetch
+    const client = new TraeSoloUpstreamClient({
+      credential: async () => credential,
+      identity: async () => identity,
+      route: 'solo',
+      agentV3: true,
+      fetchImpl,
+    })
+    const result = await new TraeSoloBridge(client).chatStream(JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 502, kind: 'transport' })
+    expect(result.ok === false && result.message).toContain('[ECONNRESET]')
+  })
+
+  it('classifies a v5 stream read rejection as transport through the bridge', async () => {
+    const { TraeSoloUpstreamClient } = await import('../src/solo.ts')
+    const { TraeSoloBridge } = await import('../src/solo-bridge.ts')
+    const network = new TypeError('fetch failed')
+    Object.defineProperty(network, 'cause', { value: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) })
+    const body = new ReadableStream<Uint8Array>({ start(controller) { controller.error(network) } })
+    const fetchImpl = vi.fn(async () => new Response(body, { status: 200 })) as unknown as typeof fetch
+    const client = new TraeSoloUpstreamClient({
+      credential: async () => credential,
+      identity: async () => identity,
+      route: 'solo',
+      agentV3: true,
+      fetchImpl,
+    })
+    const result = await new TraeSoloBridge(client).chatStream(JSON.stringify({
+      model: 'kimi-k3.2-flash', messages: [{ role: 'user', content: 'hi' }],
+    }))
+    expect(result).toMatchObject({ ok: false, status: 502, kind: 'transport' })
+    expect(result.ok === false && result.message).toContain('[ECONNRESET]')
+  })
+
   it('maps a v5 stall to a retryable server failure through the bridge', async () => {
     const { TraeSoloUpstreamClient } = await import('../src/solo.ts')
     const { TraeSoloBridge } = await import('../src/solo-bridge.ts')

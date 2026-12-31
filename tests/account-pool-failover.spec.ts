@@ -328,6 +328,32 @@ describe('shim failover across pooled accounts', () => {
     expect(response.body).toContain('bad model id')
   })
 
+  it('does not fail over or record a transport failure against an account', async () => {
+    const route = scriptedClient([{ ok: false, status: 0, kind: 'transport', message: 'transport error: TypeError: fetch failed [ENOTFOUND]' }])
+    const { pool, log } = recordingPool({ next: async () => ({ accountId: 'account-b', client: scriptedClient([ok()]).client }) })
+    const shim = await startShim(route.client, pool)
+
+    const response = await chat(shim)
+
+    expect(response.status).toBe(502)
+    expect(response.body).toContain('[ENOTFOUND]')
+    expect(route.state.calls).toBe(1)
+    expect(log).toEqual(['prepare'])
+  })
+
+  it('still fails over a real upstream 500 against the next account', async () => {
+    const first = scriptedClient([{ ok: false, status: 500, kind: 'server', message: 'upstream 500' }])
+    const second = scriptedClient([ok()])
+    const { pool, log } = recordingPool({ next: async tried => { log.push(`next:${tried.join(',')}`); return { accountId: 'account-b', client: second.client } } })
+    const shim = await startShim(first.client, pool)
+
+    const response = await chat(shim)
+
+    expect(response.status).toBe(200)
+    expect(response.body).toContain('ok')
+    expect(log).toEqual(['prepare', 'failed:account-a:server', 'next:account-a'])
+  })
+
   it('gives up after three attempts and reports why nothing else could serve', async () => {
     let handed = 0
     const { pool, log } = recordingPool({

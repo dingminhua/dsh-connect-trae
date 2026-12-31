@@ -449,6 +449,13 @@ describe('probeUpdatesOf', () => {
     expect(updates).toEqual({})
   })
 
+  it('does not turn a transport failure into an account probe', () => {
+    const updates = probeUpdatesOf([
+      row({ outcome: 'unknown', transport: true, detail: 'transport error: TypeError: fetch failed [ENOTFOUND]' }),
+    ], NOW)
+    expect(updates).toEqual({})
+  })
+
   it('still remembers a genuinely rejected credential', () => {
     const updates = probeUpdatesOf([row({ outcome: 'auth', detail: 'token rejected upstream' })], NOW)
     expect(Object.values(updates)[0]?.outcome).toBe('credential-rejected')

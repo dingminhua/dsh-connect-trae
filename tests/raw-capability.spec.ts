@@ -16,6 +16,7 @@ describe('Raw Chat capability probe', () => {
     [{ ok: false as const, status: 401, kind: 'authentication' as const, message: '' }, 'authentication'],
     [{ ok: false as const, status: 402, kind: 'hard_credit' as const, message: '' }, 'credit'],
     [{ ok: false as const, status: 429, kind: 'soft_rate' as const, message: '' }, 'rate'],
+    [{ ok: false as const, status: 0, kind: 'transport' as const, message: '' }, 'transport'],
     [{ ok: false as const, status: 0, kind: 'server' as const, message: '' }, 'transport'],
     [{ ok: false as const, status: 500, kind: 'server' as const, message: '' }, 'server'],
   ])('classifies unavailable capability without throwing', async (failure, reason) => {

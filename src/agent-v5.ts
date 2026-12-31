@@ -32,6 +32,7 @@ import { regionOfCredential } from './region.ts'
 import type { TraeChatResult, TraeUpstreamErrorKind } from './upstream.ts'
 import { TRAE_AGENT_V5_TEMPLATE } from './agent-v5-template.ts'
 import { normalizeTraeToolSchema } from './raw-chat.ts'
+import { describeFetchError } from './fetch-error.ts'
 import {
   AgentV3ImageError,
   currentTurnImages,
@@ -671,6 +672,7 @@ interface V5StreamContext {
 function translateV5Response(initial: Response, context: V5StreamContext): Response {
   const encoder = new TextEncoder()
   let closed = false
+  let transportReadError = false
   let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let requestAbort: AbortController | undefined
   const stream = new ReadableStream<Uint8Array>({
@@ -808,6 +810,7 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
                 }),
               ]).finally(() => { if (timer !== undefined) clearTimeout(timer) }).catch((error: unknown) => {
                 if (error instanceof Error && error.message === 'v5-idle-timeout') return { done: true as const, value: undefined }
+                transportReadError = true
                 throw error
               })
               if (next.done) { stalled = finishReason === '' && streamErr === undefined; break }
@@ -948,7 +951,7 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
                 signal: requestAbort.signal,
               })
             } catch (error) {
-              emitError(`Trae v5 工具发现续轮失败：${error instanceof Error ? error.message : String(error)}`, 'V5_STREAM_ERROR', { extra: { v5StreamError: true } })
+              emitError(`Trae v5 工具发现续轮失败：${describeFetchError(error)}`, 'V5_STREAM_ERROR', { extra: { transportError: true } })
               closed = true
               controller.close()
               return
@@ -981,7 +984,11 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
         }
         emitError('Trae v5 工具发现轮次超出上限')
       } catch (error) {
-        emitError(`Trae v5 流读取错误：${error instanceof Error ? error.message : String(error)}`, 'V5_STREAM_ERROR', { extra: { v5StreamError: true } })
+        emitError(
+          `Trae v5 流读取错误：${describeFetchError(error)}`,
+          'V5_STREAM_ERROR',
+          { extra: transportReadError ? { transportError: true } : { v5StreamError: true } },
+        )
       } finally {
         context.signal?.removeEventListener('abort', onCallerAbort)
         if (!closed) {
@@ -1061,7 +1068,7 @@ export async function runTraeAgentV5Chat(
     response = initial.response
     baseTurn = initial.body
   } catch (error) {
-    return { ok: false, status: 0, kind: 'server', message: `transport error: ${String(error)}` }
+    return { ok: false, status: 0, kind: 'transport', message: `transport error: ${describeFetchError(error)}` }
   }
 
   if (!response.ok) {

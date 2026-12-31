@@ -1,5 +1,43 @@
 # Changelog
 
+## 4.20.8 (2026-12-31)
+
+### Fixes
+
+#### keep-alive socket 不再累积 close 监听器（issue #172 / PR #175）
+
+loopback shim 过去在每个聊天请求上注册 `req.socket.once('close', abort)`，但响应结束
+后没有移除。Node 的 keep-alive 连接会复用同一个 socket，连续 11 个请求后触发
+`MaxListenersExceededWarning`，并让各请求的 `AbortController` 闭包一直存活。现在响应
+`close` 时会同时移除 socket 的 `close` 与 request 的 `aborted` 监听器；请求在途时
+客户端中止/断连仍会 abort 上游。新增 25 次串行 keep-alive 复用回归测试。
+
+#### 流内服务端失败带 502 前缀，DSH 可正确重试（issue #173）
+
+agent-v3 空响应、v5 stall、v5 流错误与 v5 续轮 5xx 在 SSE 头部已经发出后，只能依靠
+错误文案把状态传给 pi-ai/DSH。4.20.7 的内部 `502/server` 分类没有进入文案，DSH 的
+文本分类器会把它们误判为不可重试的 `PI_AI_ERROR`。现在这些服务端失败统一以
+`502: ` 开头，命中 DSH 的 `SERVER` 分类；插件内部仍保持最多一次静默重发，不会无限
+重放。已经输出 reasoning 的回合不会在插件内二次重放，避免重复思考内容，而是交给
+DSH 的重试策略处理。
+
+#### transport 失败不再把账号标记为“不可用”（issue #174）
+
+过去 v3/v5/legacy/raw 的 `fetch` rejection 统一返回 `status:0, kind:'server'`，shim
+会把它当作账号级 5xx，写入号池 `unavailable` 探针并最多轮换 3 个账号；一次 DNS、
+代理或网络故障就能让整个池子冷却 30 分钟。现在新增独立的 `transport` 类别：对客户端
+仍返回 502 可重试错误，但不会写账号探针、不会触发换号。覆盖首请求、ToolSearch 续轮、
+流读取与图片上传；v3/v5 同时接入 `describeFetchError()`，保留 `[ENOTFOUND]` /
+`[ECONNRESET]` 等原因码。批量“测试全部账号”遇到 transport 也会跳过探针写入。真实
+上游 500 仍按原策略记录并换号。
+
+### Docs
+
+- 同步 #168 的后续归因：无错误“已完成”截图仍保留为待复测项；已观察到的空响应与
+  socket 监听器问题分别由 #173 与本版 #172 修复覆盖。
+
+验证：`pnpm run check` 138 个文件 / 1868 个测试通过，typecheck 与 build 通过。
+
 ## 4.20.7 (2026-12-30)
 
 ### Fixes

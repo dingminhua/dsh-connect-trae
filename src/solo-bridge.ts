@@ -121,8 +121,7 @@ const PROMO_IDENTITY_HINT = 'Trae refused a new-user promo model because the req
 /** A readable message for an in-stream Trae failure, with its code preserved. */
 export function describeTraeFailure(failure: TraeFailure): string {
   const plan = traeErrorPlan(failure.extra)
-  const incomplete = typeof failure.extra === 'object' && failure.extra !== null
-    && (failure.extra as { agentV3Incomplete?: unknown }).agentV3Incomplete === true
+  const incomplete = isAgentV3IncompleteFailure(failure)
   const hint = failure.code === 2001 && /promo request identity/i.test(failure.message)
     ? PROMO_IDENTITY_HINT
     : incomplete ? 'Trae returned an incomplete response'
@@ -138,7 +137,19 @@ export function describeTraeFailure(failure: TraeFailure): string {
   // words. It is NOT dropped: the client classifies an error by this text (see
   // classifyTraeFailure), and upstream wording is evidence — issue #33 showed
   // the plugin's own 4011 hint asserting a cause Trae's text contradicted.
-  return detail === '' ? parts.join(' · ') : `${parts.join(' · ')} · upstream: ${detail}`
+  const message = detail === '' ? parts.join(' · ') : `${parts.join(' · ')} · upstream: ${detail}`
+  // Once the SSE headers are gone, pi-ai/DSH only receive this text. A leading
+  // xx status is the documented fallback classifier, so server-side failures
+  // must carry it explicitly or DSH files them as non-retryable PI_AI_ERROR
+  // (issue #173).
+  return isRetryableServerFailure(failure) ? `502: ${message}` : message
+}
+
+/** Failures DSH should retry after the plugin's own bounded retry is exhausted. */
+function isRetryableServerFailure(failure: TraeFailure): boolean {
+  if (typeof failure.extra !== 'object' || failure.extra === null) return false
+  const extra = failure.extra as { agentV3Incomplete?: unknown; v5Stall?: unknown; v5StreamError?: unknown; v5ContinuationKind?: unknown; transportError?: unknown }
+  return extra.agentV3Incomplete === true || extra.v5Stall === true || extra.v5StreamError === true || extra.v5ContinuationKind === 'server' || extra.transportError === true
 }
 
 /**
@@ -178,12 +189,9 @@ function classifyTraeFailure(failure: TraeFailure): { status: number; kind: Trae
     if (continuationKind === 'soft_rate') return { status: 429, kind: 'soft_rate' }
     if (continuationKind === 'server') return { status: 502, kind: 'server' }
     if (continuationKind === 'client') return { status: 400, kind: 'client' }
+    if ((failure.extra as { transportError?: unknown }).transportError === true) return { status: 502, kind: 'transport' }
   }
-  if (typeof failure.extra === 'object' && failure.extra !== null
-    && ((failure.extra as { v5Stall?: unknown }).v5Stall === true || (failure.extra as { v5StreamError?: unknown }).v5StreamError === true)) {
-    return { status: 502, kind: 'server' }
-  }
-  if (isAgentV3IncompleteFailure(failure)) {
+  if (isRetryableServerFailure(failure)) {
     return { status: 502, kind: 'server' }
   }
   if (failure.code === 1001) return { status: 401, kind: 'authentication' }
@@ -1013,7 +1021,7 @@ async function openTraeSource(response: Response): Promise<
     }
   } catch (error) {
     reader.releaseLock()
-    return { ok: false, status: 0, kind: 'server', message: `transport error: ${describeFetchError(error)}` }
+    return { ok: false, status: 0, kind: 'transport', message: `transport error: ${describeFetchError(error)}` }
   }
   /**
    * The verdict, judged on everything the peek saw.

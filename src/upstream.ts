@@ -4,6 +4,7 @@ export type TraeUpstreamErrorKind =
   | 'soft_rate'
   | 'not_found'
   | 'server'
+  | 'transport'
   | 'client'
   | 'unsupported'
   | 'unconfigured'

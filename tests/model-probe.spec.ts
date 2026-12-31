@@ -9,7 +9,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { classifyProbeResult, probeBody, probeModelsSequentially, probeOneModel, TRAE_PROBE_TIMEOUT_MS } from '../src/model-probe.ts'
-import type { TraeChatResult } from '../src/upstream.ts'
+import { TraeStreamFailure, type TraeChatResult } from '../src/upstream.ts'
 
 /**
  * What `TraeSoloBridge` hands back: an OpenAI-shaped chunk stream, NOT Trae's
@@ -95,6 +95,11 @@ describe('classifyProbeResult', () => {
     // status 0 is the transport/timeout signal the client reports.
     expect(classifyProbeResult({ ok: false, status: 0, kind: 'server', message: 'transport error: socket hang up' }, false).verdict).toBe('unknown')
     expect(classifyProbeResult({ ok: false, status: 500, kind: 'server', message: 'HTTP 500' }, false).verdict).toBe('unknown')
+  })
+
+  it('marks transport failures so batch probes do not poison the account pool', () => {
+    expect(classifyProbeResult({ ok: false, status: 0, kind: 'transport', message: 'transport error: TypeError: fetch failed [ENOTFOUND]' }, false))
+      .toMatchObject({ verdict: 'unknown', transport: true })
   })
 
   it('treats an unnamed 4xx client refusal as unsupported', () => {
@@ -213,6 +218,26 @@ describe('probeOneModel', () => {
     const result = await probeOneModel(chat, 'glm-5.2', 20)
     expect(result.verdict).toBe('unknown')
     expect(result.detail).toContain('no answer within')
+    expect(result.transport).toBe(true)
+  })
+
+  it('does not let an inconclusive stream read become an account probe', async () => {
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.error(new Error('terminated')) },
+    }))
+    const result = await probeOneModel(async () => ({ ok: true, response }), 'glm-5.2')
+    expect(result).toMatchObject({ verdict: 'unknown', transport: true })
+  })
+
+  it('keeps a mid-stream transport failure out of the account probe store', async () => {
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'))
+        setTimeout(() => controller.error(new TraeStreamFailure('502: upstream stream failed', 'transport', 502)), 0)
+      },
+    }))
+    const result = await probeOneModel(async () => ({ ok: true, response }), 'glm-5.2')
+    expect(result).toMatchObject({ verdict: 'unknown', transport: true })
   })
 
   it('defaults its timeout to the exported budget', () => {

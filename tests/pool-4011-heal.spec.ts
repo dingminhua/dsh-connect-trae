@@ -10,6 +10,7 @@ describe('4011 access_rejected never permanently benches an account', () => {
   it('still maps a genuine token failure (no 4011) to credential-rejected', () => {
     expect(poolOutcomeForFailure('authentication', 'token expired')).toBe('credential-rejected')
     expect(poolOutcomeForFailure('soft_rate', 'too many requests')).toBe('rate-limited')
+    expect(poolOutcomeForFailure('transport', 'transport error: TypeError: fetch failed [ENOTFOUND]')).toBeUndefined()
   })
 
   it('heals a stale on-disk credential-rejected probe whose message carries 4011', () => {

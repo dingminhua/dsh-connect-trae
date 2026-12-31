@@ -23,7 +23,7 @@ export async function probeTraeRawChatCapability(client: TraeUpstreamClient, sig
     : result.kind === 'hard_credit' ? 'credit'
       : result.kind === 'soft_rate' ? 'rate'
         : result.status === 400 || result.status === 404 || result.status === 415 || result.kind === 'unconfigured' ? 'protocol'
-          : result.kind === 'server' && result.status === 0 ? 'transport'
+          : result.kind === 'transport' || (result.kind === 'server' && result.status === 0) ? 'transport'
             : 'server'
   return { available: false, reason, status: result.status }
 }

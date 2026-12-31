@@ -53,6 +53,8 @@ export interface TraeProbeResult {
   verdict: TraeProbeVerdict
   /** Upstream's own words (already translated), or a short note. */
   detail: string
+  /** The request failed before upstream answered; never an account/model fact. */
+  transport?: boolean
 }
 
 /**
@@ -117,7 +119,8 @@ function codeOf(message: string): number | undefined {
  * translated text, so a named code is still decisive. Anything without a
  * recognised code — an abort, a socket reset, a proxy — stays `unknown`.
  */
-export function classifyProbeError(message: string): { verdict: TraeProbeVerdict; detail: string } {
+export function classifyProbeError(message: string): { verdict: TraeProbeVerdict; detail: string; transport?: boolean } {
+  if (/transport error:/iu.test(message)) return { verdict: 'unknown', detail: message, transport: true }
   const code = codeOf(message)
   if (code !== undefined) {
     const classified = classifyProbeResult({ ok: false, status: 0, kind: 'client', message }, false)
@@ -134,13 +137,14 @@ export function classifyProbeError(message: string): { verdict: TraeProbeVerdict
  * (and its code translated into `message`) by the bridge — this function only
  * has to read it back.
  */
-export function classifyProbeResult(result: TraeChatResult, outputSeen: boolean): { verdict: TraeProbeVerdict; detail: string } {
+export function classifyProbeResult(result: TraeChatResult, outputSeen: boolean): { verdict: TraeProbeVerdict; detail: string; transport?: boolean } {
   if (result.ok) {
     return outputSeen
       ? { verdict: 'available', detail: 'upstream answered' }
       : { verdict: 'unknown', detail: 'the stream ended without any output' }
   }
   const message = result.message.trim() === '' ? `HTTP ${result.status}` : result.message
+  if (result.kind === 'transport') return { verdict: 'unknown', detail: message, transport: true }
   // Issue #149: the new gateway can answer HTTP 403 with `4011
   // access_rejected`. That is a route/policy refusal, not a rejected login.
   // Check the upstream code before the generic 401/403 branch so the account
@@ -224,13 +228,17 @@ export async function probeOneModel(
     const result = await chat(probeBody(id, inputTokens), controller.signal)
     if (!result.ok) return { id, ...classifyProbeResult(result, false) }
     const { output, error } = await readProbeOutput(result.response)
-    if (error !== undefined) return { id, ...classifyProbeError(error.message) }
+    if (error !== undefined) {
+      const classified = classifyProbeError(error.message)
+      return { id, ...classified, ...classified.verdict === 'unknown' ? { transport: true } : {} }
+    }
     return { id, ...classifyProbeResult(result, output) }
   } catch (error: unknown) {
     if (controller.signal.aborted) {
-      return { id, verdict: 'unknown', detail: `no answer within ${Math.round(timeoutMs / 1000)}s` }
+      return { id, verdict: 'unknown', detail: `no answer within ${Math.round(timeoutMs / 1000)}s`, transport: true }
     }
-    return { id, ...classifyProbeError(error instanceof Error ? error.message : String(error)) }
+    const classified = classifyProbeError(error instanceof Error ? error.message : String(error))
+    return { id, ...classified, ...classified.verdict === 'unknown' ? { transport: true } : {} }
   } finally {
     clearTimeout(timer)
   }

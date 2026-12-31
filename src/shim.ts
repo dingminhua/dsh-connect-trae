@@ -89,6 +89,7 @@ const STATUS_BY_KIND: Readonly<Record<TraeUpstreamErrorKind, number>> = {
   soft_rate: 429,
   not_found: 502,
   server: 502,
+  transport: 502,
   client: 400,
   unsupported: 501,
   unconfigured: 503,
