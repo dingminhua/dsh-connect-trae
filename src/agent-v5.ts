@@ -565,13 +565,42 @@ function toolSearchResultText(names: unknown, tools: Map<string, V5Tool>): strin
   return `Found ${items.length} tool(s). Use DeferExecuteTool to invoke them.\n\n` + items.join('\n\n')
 }
 
+/**
+ * Merge structured `arguments_delta` payloads from v5. Upstream sends nested
+ * fields as incremental JSON objects (for example one delta for
+ * `questions[0].id`, another for `questions[0].options[0].label`). Arrays must
+ * be merged element-by-element; replacing them drops earlier array content and
+ * turns nested tool arguments into `{ questions: [{}, ...] }`.
+ */
 function mergeDeep(dst: Record<string, unknown>, src: Record<string, unknown>): Record<string, unknown> {
   for (const [k, v] of Object.entries(src)) {
     const cur = dst[k]
-    if (typeof v === 'string') dst[k] = typeof cur === 'string' && cur !== '' ? (v.startsWith(cur) ? v : cur + v) : v
-    else if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+    if (typeof v === 'string') {
+      dst[k] = typeof cur === 'string' && cur !== '' ? (v.startsWith(cur) ? v : cur + v) : v
+    } else if (Array.isArray(v)) {
+      const out: unknown[] = Array.isArray(cur) ? cur.slice() as unknown[] : []
+      for (let i = 0; i < v.length; i += 1) {
+        const item = v[i] as unknown
+        const old = out[i] as unknown
+        if (typeof item === 'string') {
+          out[i] = typeof old === 'string' && old !== '' ? (item.startsWith(old) ? item : old + item) : item
+        } else if (Array.isArray(item)) {
+          out[i] = mergeDeep({ value: old }, { value: item }).value
+        } else if (item !== null && typeof item === 'object') {
+          out[i] = mergeDeep(
+            old !== null && typeof old === 'object' && !Array.isArray(old) ? old as Record<string, unknown> : {},
+            item as Record<string, unknown>,
+          )
+        } else {
+          out[i] = item
+        }
+      }
+      dst[k] = out
+    } else if (v !== null && typeof v === 'object') {
       dst[k] = mergeDeep(cur !== null && typeof cur === 'object' && !Array.isArray(cur) ? cur as Record<string, unknown> : {}, v as Record<string, unknown>)
-    } else dst[k] = v
+    } else {
+      dst[k] = v
+    }
   }
   return dst
 }
@@ -943,17 +972,33 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
               controller.close()
               return
             }
-            const results = searches.map(c => {
-              const a = c.args
-              const names = Array.isArray(a['tool_names']) ? a['tool_names']
-                : Array.isArray(a['names']) ? a['names']
-                : a['tool_name'] !== undefined ? [a['tool_name']]
-                : a['query'] !== undefined ? [a['query']] : []
+            // A v5 discovery round must return exactly one tool result for
+            // every source call in that round. Filtering out unknown/ignored
+            // calls and only returning ToolSearch results triggers upstream
+            // 5300001 "tool batch must cover all source calls exactly once".
+            // Return an error result for non-discovery calls without ever
+            // executing them.
+            const results = parsedCalls.map(c => {
+              const callId = c.id || `call_${randomBytes(8).toString('hex')}`
+              if (c.name === 'ToolSearch') {
+                const a = c.args
+                const names = Array.isArray(a['tool_names']) ? a['tool_names']
+                  : Array.isArray(a['names']) ? a['names']
+                  : a['tool_name'] !== undefined ? [a['tool_name']]
+                  : a['query'] !== undefined ? [a['query']] : []
+                return {
+                  tool_call_id: callId,
+                  tool_name: 'ToolSearch',
+                  status: 'success',
+                  content: toolSearchResultText(names, context.tools),
+                  is_truncated: false,
+                }
+              }
               return {
-                tool_call_id: c.id || `call_${randomBytes(8).toString('hex')}`,
-                tool_name: 'ToolSearch',
-                status: 'success',
-                content: toolSearchResultText(names, context.tools),
+                tool_call_id: callId,
+                tool_name: c.name || 'unknown',
+                status: 'error',
+                content: `Tool call ${c.name || 'unknown'} was not executed in this discovery round; load its schema and call it again.`,
                 is_truncated: false,
               }
             })

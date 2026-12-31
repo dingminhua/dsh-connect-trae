@@ -302,6 +302,99 @@ describe('runTraeAgentV5Chat', () => {
     expect(text).toContain('"finish_reason":"tool_calls"')
   })
 
+  it('merges v5 structured tool argument deltas inside nested arrays', async () => {
+    const deltas = [
+      '{"toolName":"ask_user_question"}',
+      '{"params":{"questions":[{"id":""}]}}',
+      '{"params":{"questions":[{"header":"First","id":"first_task"}]}}',
+      '{"params":{"questions":[{"question":"What should the operator do first?"}]}}',
+      '{"params":{"questions":[{"options":[{"label":""}]}]}}',
+      '{"params":{"questions":[{"options":[{"label":"Read the handoff docs and"}]}]}}',
+      '{"params":{"questions":[{"options":[{"description":"","label":" summarize current status"}]}]}}',
+      '{"params":{"questions":[{"options":[{"description":"Operator starts by checking"}]}]}}',
+      '{"params":{"questions":[{"options":[{"description":" the repo status and todos."}]}]}}',
+      '{"params":{"questions":[{},{"header":"Scope","id":"forbidden_scope"}]}}',
+      '{"params":{"questions":[{},{"question":"Which files must nobody touch?"}]}}',
+      '{"params":{"questions":[{},{"options":[{"label":"Do not touch .git/ or secrets"}]}]}}',
+    ]
+    const fetchImpl = vi.fn(async () => sse([
+      ...deltas.map(delta => agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: 'DeferExecuteTool', arguments_delta: delta })),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: 'Ask before creating the team' }],
+      tools: [{ type: 'function', function: { name: 'ask_user_question', description: 'ask', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('"name":"ask_user_question"')
+    const output = text.split('\n\n')
+      .map(block => block.match(/^event: output\ndata: (.*)$/s)?.[1])
+      .filter((value): value is string => Boolean(value))
+      .map(value => JSON.parse(value) as Record<string, any>)
+      .find(payload => Array.isArray(payload['tool_calls']))
+    expect(output).toBeDefined()
+    const args = JSON.parse(output!['tool_calls'][0].function.arguments as string) as { questions: Array<Record<string, any>> }
+    expect(args.questions).toHaveLength(2)
+    expect(args.questions[0]).toMatchObject({
+      id: 'first_task',
+      header: 'First',
+      question: 'What should the operator do first?',
+      options: [{
+        label: 'Read the handoff docs and summarize current status',
+        description: 'Operator starts by checking the repo status and todos.',
+      }],
+    })
+    expect(args.questions[1]).toMatchObject({
+      id: 'forbidden_scope',
+      header: 'Scope',
+      question: 'Which files must nobody touch?',
+      options: [{ label: 'Do not touch .git/ or secrets' }],
+    })
+  })
+
+  it('covers every source call exactly once when continuing a ToolSearch discovery round', async () => {
+    const responses = [
+      sse([
+        agentV3ishEvent('context_config', { context_id: 'ctx_discovery' }),
+        agentV3ishEvent('tool_call_delta', { tool_call_id: 'ts1', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' }),
+        agentV3ishEvent('tool_call_delta', { tool_call_id: 'unknown_1', tool_name: 'not_declared', arguments_delta: '{}' }),
+        agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+      ]),
+      sse([
+        agentV3ishEvent('output_text_delta', { delta: 'recovered after discovery' }),
+        agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'stop' }),
+      ]),
+    ]
+    const calls: Array<{ body: string, headers: Record<string, string> }> = []
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls.push({ body: String(init?.body ?? ''), headers: (init?.headers ?? {}) as Record<string, string> })
+      return responses.shift() ?? new Response('empty', { status: 500 })
+    }) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: 'Use bash' }],
+      tools: [{ type: 'function', function: { name: 'bash', description: 'run', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('recovered after discovery')
+    expect(calls).toHaveLength(2)
+    const secondPlain = JSON.parse(unsealAgentV5BodyForTest(
+      calls[1]!.body,
+      calls[1]!.headers['x-request-pin'] ?? '',
+      calls[1]!.headers['x-requested-at'] ?? '',
+    )) as Record<string, any>
+    const results = secondPlain['input'].tool_results.results as Array<Record<string, unknown>>
+    expect(results.map(item => item['tool_call_id'])).toEqual(['ts1', 'unknown_1'])
+    expect(results[0]).toMatchObject({ tool_call_id: 'ts1', tool_name: 'ToolSearch', status: 'success' })
+    expect(results[1]).toMatchObject({ tool_call_id: 'unknown_1', tool_name: 'not_declared', status: 'error' })
+    expect(String(results[0]!['content'])).toContain('bash')
+  })
+
   it('follows ToolSearch rounds internally and answers the next round with context_id', async () => {
     const calls: Array<{ url: string, body: string, headers: Record<string, string> }> = []
     const responses = [
