@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+#### CN agent-v3：`user_input` 超过 256 KiB 时只压传输副本，长对话不再被误报为 429 限流
+
+**症状。** 国内版走 `POST /api/agent/v3/create_agent_task` 时，同一会话一旦变长，后续每一步都在几百毫秒内回 HTTP 403 `{"code":4011,"message":"access_rejected [U002]"}`，没有 SSE。`classifyAgentV3Failure` 把 403 + 4011 归为 `soft_rate` 并改写为 429，DSH 把它当作限流按退避策略连续重试，日志最后停在 `429: {"message":"{\"code\":4011,...}","type":"soft_rate","code":"soft_rate"}` / `RATE_LIMIT`。账号、额度、模型都正常；同一会话换别的 provider 立刻能继续，所以看起来像随机限流，其实是请求体大小触发的拒绝。
+
+**依据。** 把回收站里失败会话第 2 轮第 2 步按 4.20.7 的 `buildAgentV3TaskBody` 重放：旧逻辑算出的 `user_input` 序列化后是 262,842 字节，同会话前一步成功的只有 205,028 字节。阈值是 **256 KiB = 262,144 字节**（`user_input` 的 JSON UTF-8 长度；magpie 0.2.115 的记录是 262,143 通过、262,147 被拒）。提示词在 `user_input.messages[].text_content` 和 `user_input.query` 里各放一份，所以约 120 KiB 的对话记录就会触线。
+
+**做法。** `src/agent-v3.ts` 新增 `AGENT_V3_USER_INPUT_MAX_BYTES = 256 * 1024`、`AGENT_V3_SHORT_TAIL_CHARS = 1000`、`agentV3UserInputBytes`、`shortOfAgentV3Prompt`，并把重复出现两次的 `query` 拼装收进 `agentV3Query`。`buildAgentV3TaskBody` 先按原样把请求体构造完；只有 `user_input` 超过上限时才动它，未超限的请求与之前同形。超限时取提示词末尾 1,000 个 UTF-16 码元（若首字符是孤立低代理项就丢掉，避免切断 emoji），只替换被计入上限的传输副本：顶层 `query`、`user_input.query`、`user_input.messages[0].text_content`；`user_input.messages` 里当前轮的图片条目仍按上传顺序原样保留。`render_context.variables` 的 `input`、`raw_input`、`user_input` 三份和 `raw_rules` 都不动，仍是完整提示词。短尾之后仍超限（当前轮图片条目多到自己撑破上限）则抛出 `agent-v3 user_input exceeds 256 KiB even with the short tail`，不再发出注定被拒的请求。
+
+**为什么三份变量一个字都不截。** 最初的做法是把 `variables` 里的 `raw_input` / `user_input` 也换成短尾，只留 `input` 全文；真机暗号实验证明这样会丢上下文。实验在 170,909 字符的对话开头埋两个仓库批号，中间是大量工具输出，末尾问开头提到的两个批号：只留 `variables.input` 全文时上游 HTTP 200，但模型答不出，说开头没有这句话、只能看到尾部 fixture 行；单独把 `variables.raw_input` 恢复全文仍答不出（HTTP 200，2,077 ms）；单独把 `variables.user_input` 恢复全文即答对两个批号（HTTP 200，2,362 ms）。这三份都在 `render_context.variables` 里，不在 `user_input` 的 256 KiB 计量范围内，所以现在一份也不截。
+
+**测试。** `tests/agent-v3.spec.ts` 新增 7 例：20 万字符单轮被压到上限以内且 `variables.input` / `raw_input` / `user_input` 都是全文；13 万字符（未超限）保持全文；恰好 262,144 字节不截，再多一个字符（两份副本各多一字节，落在 262,146 字节）才截；尾部遇 emoji 不留孤立低代理项；工具结果续轮超限后仍保留 `## Conversation Transcript` 结构且三份变量完整；带两个当前轮图片的超限请求截短后 `messages` 与 `query` 仍按 `image-one`、`image-two` 的顺序保留图片条目；4,000 个当前轮图片条目单独超限时抛出上述明确错误。后三例先在未改源码上跑出失败，再改到全绿。
+
+**验证。** `pnpm run check`（typecheck + 全量测试 + build）通过：138 个测试文件、1,875 个测试全过；`pnpm run verify:privacy` 通过。重建 `lib` 后真机复测（2026-12-31）：同一份 170,909 字符负载，修复后 `user_input` 2,269 字节、`variables` 三份均 170,909 字符、`text_content` 为末尾 1,000 字符，上游 HTTP 200、1,970 ms、答对两个批号；对照未压缩全文时 `user_input` 376,644 字节，上游 HTTP 403 `4011 access_rejected [U002]`、444 ms。重启后的 DSH 进程内再走 Trae 通道跑了一场含 5 次超长工具输出的长对话，各步 `user_input` 依次为 466 → 116,284 → 216,645 → 317,006 → 417,367 → 517,728 字节，全程正常完成，最终答对开头埋的两个批号。
+
 ## 4.20.8 (2026-12-31)
 
 ### Fixes

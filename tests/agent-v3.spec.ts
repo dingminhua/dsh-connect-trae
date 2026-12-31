@@ -280,6 +280,165 @@ describe('agent-v3 request body', () => {
     expect(userInput.messages.slice(1)).toEqual([{ type: 'image', image_id: 'image-one' }, { type: 'image', image_id: 'image-two' }])
   })
 
+  it('keeps a long transcript under the 256 KiB user_input ceiling, full text in variables', () => {
+    // Trae CN create_agent_task answers HTTP 403 4011 access_rejected [U002] when
+    // user_input's JSON exceeds 256 KiB. The transcript must still reach the
+    // model through render_context.variables; only the duplicated copies in the
+    // request fields user_input / query carry the short tail. The gateway takes
+    // the prompt from raw_input / user_input as well as input, so all three
+    // variables must stay whole (a trimmed pair drops the head of a long chat).
+    const longContext = 'x'.repeat(200_000)
+    const fullPrompt = 'User: ' + longContext
+    const body = buildAgentV3TaskBody({
+      model: 'deepseek-v4.1-flash',
+      messages: [
+        { role: 'system', content: 'You are a helpful assistant.' },
+        { role: 'user', content: longContext },
+      ],
+    }, 'deepseek-v4.1-flash', credential, identity)
+    const userInput = body['user_input'] as { messages: Array<{ type: string; text_content: string }>; query: string }
+    expect(Buffer.byteLength(JSON.stringify(userInput), 'utf8')).toBeLessThanOrEqual(256 * 1024)
+    expect(body['query']).toBe(userInput.query)
+
+    const tail = userInput.messages[0]?.text_content ?? ''
+    expect(tail).toBe(fullPrompt.slice(-1000))
+    expect(userInput.messages[0]?.type).toBe('text')
+    expect(JSON.parse(userInput.query)).toEqual([{ type: 'text', data: { content: tail } }])
+
+    const variables = JSON.parse((body['render_context'] as { variables: string }).variables) as Record<string, unknown>
+    expect(variables['input']).toBe(fullPrompt)
+    expect(variables['raw_input']).toBe(fullPrompt)
+    expect(variables['user_input']).toBe(fullPrompt)
+    expect((body['raw_rules'] as Array<{ content: string }>)[0]?.content).toBe('You are a helpful assistant.')
+  })
+
+  it('does not shorten a transcript that already fits the 256 KiB user_input ceiling', () => {
+    const shortContext = 'y'.repeat(130_000)
+    const fullPrompt = 'User: ' + shortContext
+    const body = buildAgentV3TaskBody({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: shortContext }],
+    }, 'deepseek-v4.1-flash', credential, identity)
+    const userInput = body['user_input'] as { messages: Array<{ text_content: string }>; query: string }
+    expect(Buffer.byteLength(JSON.stringify(userInput), 'utf8')).toBeLessThanOrEqual(256 * 1024)
+    expect(userInput.messages[0]?.text_content).toBe(fullPrompt)
+    expect(JSON.parse(userInput.query)).toEqual([{ type: 'text', data: { content: fullPrompt } }])
+    const variables = JSON.parse((body['render_context'] as { variables: string }).variables) as Record<string, unknown>
+    expect(variables['input']).toBe(fullPrompt)
+    expect(variables['raw_input']).toBe(fullPrompt)
+  })
+
+  it('cuts the short tail without splitting a surrogate pair', () => {
+    // 999 code units after the emoji's low surrogate, so a naive slice(-1000)
+    // of the 256 KiB overflow path would start on that lone low surrogate.
+    const longContext = 'a'.repeat(140_000) + '\u{1F600}' + 'b'.repeat(999)
+    const body = buildAgentV3TaskBody({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: longContext }],
+    }, 'deepseek-v4.1-flash', credential, identity)
+    const userInput = body['user_input'] as { messages: Array<{ text_content: string }> }
+    expect(Buffer.byteLength(JSON.stringify(userInput), 'utf8')).toBeLessThanOrEqual(256 * 1024)
+    const tail = userInput.messages[0]?.text_content ?? ''
+    expect(tail).toBe('b'.repeat(999))
+  })
+
+  it('keeps the tool-result transcript shape while shrinking over the ceiling', () => {
+    const toolOutput = 'line of output\n'.repeat(20_000)
+    const body = buildAgentV3TaskBody({
+      model: 'deepseek-v4.1-flash',
+      messages: [
+        { role: 'user', content: 'Call echo.' },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'echo', arguments: '{"text":"hello"}' } }],
+        },
+        { role: 'tool', tool_call_id: 'call-1', content: toolOutput },
+      ],
+      tools: [echoTool],
+    }, 'deepseek-v4.1-flash', credential, identity)
+    const userInput = body['user_input'] as { messages: Array<{ text_content: string }>; query: string }
+    expect(Buffer.byteLength(JSON.stringify(userInput), 'utf8')).toBeLessThanOrEqual(256 * 1024)
+    const variables = JSON.parse((body['render_context'] as { variables: string }).variables) as Record<string, unknown>
+    const full = String(variables['input'] ?? '')
+    expect(full).toContain('## Conversation Transcript')
+    expect(full).toContain('Tool(call-1): line of output')
+    expect(full).toContain('Continue directly from the latest tool outputs above.')
+    expect(userInput.messages[0]?.text_content).toBe(full.slice(-1000))
+    expect(variables['raw_input']).toBe(full)
+    expect(variables['user_input']).toBe(full)
+  })
+
+  it('keeps current-turn images in upload order when an overflowing turn is trimmed', () => {
+    const longContext = 'z'.repeat(200_000)
+    const payload: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: longContext }],
+    }
+    const body = buildAgentV3TaskBody(payload, 'deepseek-v4.1-flash', credential, identity, undefined, ['image-one', 'image-two'])
+    const userInput = body['user_input'] as {
+      messages: Array<{ type: string; text_content?: string; image_id?: string }>
+      query: string
+    }
+    expect(Buffer.byteLength(JSON.stringify(userInput), 'utf8')).toBeLessThanOrEqual(256 * 1024)
+    const fullPrompt = 'User: ' + longContext
+    const tail = fullPrompt.slice(-1000)
+    expect(userInput.messages).toEqual([
+      { type: 'text', text_content: tail },
+      { type: 'image', image_id: 'image-one' },
+      { type: 'image', image_id: 'image-two' },
+    ])
+    expect(JSON.parse(userInput.query)).toEqual([
+      { type: 'text', data: { content: tail } },
+      { type: 'image', data: { image_id: 'image-one' } },
+      { type: 'image', data: { image_id: 'image-two' } },
+    ])
+    expect(body['query']).toBe(userInput.query)
+    const variables = JSON.parse((body['render_context'] as { variables: string }).variables) as Record<string, unknown>
+    expect(variables['input']).toBe(fullPrompt)
+    expect(variables['raw_input']).toBe(fullPrompt)
+    expect(variables['user_input']).toBe(fullPrompt)
+  })
+
+  it('throws explicitly when current-turn image entries alone exceed the ceiling', () => {
+    const manyImages = Array.from({ length: 4000 }, (_, index) => `image-${index}`)
+    const payload: Record<string, unknown> = {
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: 'look' }],
+    }
+    expect(() => buildAgentV3TaskBody(payload, 'deepseek-v4.1-flash', credential, identity, undefined, manyImages))
+      .toThrow('agent-v3 user_input exceeds 256 KiB even with the short tail')
+  })
+
+  it('leaves user_input untouched at exactly 256 KiB and trims once it is over', () => {
+    const build = (length: number): Record<string, unknown> => buildAgentV3TaskBody({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: 'x'.repeat(length) }],
+    }, 'deepseek-v4.1-flash', credential, identity)
+
+    // One user message, no images: the serialized user_input is 152 + 2 * length
+    // bytes (the prompt is stored once in text_content and once in query).
+    // 130,996 x's therefore land on exactly 262,144 bytes, which must pass whole.
+    const atLimitPrompt = 'User: ' + 'x'.repeat(130_996)
+    const atLimit = build(130_996)
+    const exactInput = atLimit['user_input'] as { messages: Array<{ text_content?: string }>; query: string }
+    expect(Buffer.byteLength(JSON.stringify(exactInput), 'utf8')).toBe(256 * 1024)
+    expect(exactInput.messages[0]?.text_content).toBe(atLimitPrompt)
+    expect(JSON.parse(exactInput.query)).toEqual([{ type: 'text', data: { content: atLimitPrompt } }])
+
+    // One more character is duplicated in both copies, so it lands on 262,146.
+    const overPrompt = 'User: ' + 'x'.repeat(130_997)
+    const over = build(130_997)
+    const trimmedInput = over['user_input'] as { messages: Array<{ text_content?: string }>; query: string }
+    expect(Buffer.byteLength(JSON.stringify(trimmedInput), 'utf8')).toBeLessThanOrEqual(256 * 1024)
+    expect(trimmedInput.messages[0]?.text_content).toBe(overPrompt.slice(-1000))
+    expect(over['query']).toBe(trimmedInput.query)
+    const variables = JSON.parse((over['render_context'] as { variables: string }).variables) as Record<string, unknown>
+    expect(variables['input']).toBe(overPrompt)
+    expect(variables['raw_input']).toBe(overPrompt)
+    expect(variables['user_input']).toBe(overPrompt)
+  })
+
   it('forwards metadata so session usage backfill keeps working', async () => {
     const response = translateAgentV3Response(agentV3Response([
       agentV3Event('metadata', { session_id: 'session-demo' }),
