@@ -92,13 +92,52 @@ describe('agent-v5 wire format', () => {
     expect(agent['model_name']).toBe('deepseek-v4.1-flash')
     expect(agent['agent_type']).toBe('solo_agent')
     const cap = rc['capabilities'] as Record<string, unknown>
-    expect(cap['available_tool_list']).toEqual(['ToolSearch', 'DeferExecuteTool'])
+    expect(cap['available_tool_list']).toEqual([
+      'ToolSearch',
+      'DeferExecuteTool',
+      'client_read_file',
+      ...Array.from({ length: 7 }, (_, index) => `__trae_client_tool_slot_${index + 3}`),
+    ])
     const input = body['input'] as Record<string, unknown>
     const um = input['user_message'] as Record<string, unknown>
     const msgs = um['messages'] as Array<Record<string, unknown>>
     expect(JSON.stringify(msgs)).toContain('Hello from demo')
     // Every random id is filled, no PLACEHOLDER left.
     expect(JSON.stringify(body)).not.toContain('PLACEHOLDER')
+  })
+
+  it('advertises real client_* client tools and pads available_tool_list to 10 slots', () => {
+    const names = ['read_file', 'write_file', 'bash', 'glob', 'grep', 'edit_file', 'web_search', 'subagent']
+    const body = buildAgentV5Body({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: 'Hello from demo' }],
+      tools: [
+        ...names.map(name => ({ type: 'function', function: { name, description: name, parameters: { type: 'object' } } })),
+        { type: 'function', function: { name: 'read_file', description: 'duplicate', parameters: { type: 'object' } } },
+        { type: 'function', function: { name: '   ', description: 'blank', parameters: { type: 'object' } } },
+      ],
+    }, 'deepseek-v4.1-flash', credential, identity, [])
+    const cap = (body['run_context'] as Record<string, any>)['capabilities']
+    expect(cap['available_tool_list']).toEqual([
+      'ToolSearch',
+      'DeferExecuteTool',
+      ...names.map(name => `client_${name}`),
+    ])
+    expect(cap['available_tool_list']).toHaveLength(10)
+  })
+
+  it('pads available_tool_list to 10 slots even when no client tools are declared', () => {
+    const body = buildAgentV5Body({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: 'Hello' }],
+    }, 'deepseek-v4.1-flash', credential, identity, [])
+    const cap = (body['run_context'] as Record<string, any>)['capabilities']
+    expect(cap['available_tool_list']).toEqual([
+      'ToolSearch',
+      'DeferExecuteTool',
+      ...Array.from({ length: 8 }, (_, index) => `__trae_client_tool_slot_${index + 2}`),
+    ])
+    expect(cap['available_tool_list']).toHaveLength(10)
   })
 
   it('normalizes draft-3 tool schemas before sending them to v5', () => {
@@ -428,6 +467,47 @@ describe('runTraeAgentV5Chat', () => {
     expect(secondBody['history_id_list']).toEqual([])
     expect(secondBody).not.toHaveProperty('context_id')
     expect(secondBody['turn']['conversation_id']).not.toBe(firstBody['turn']['conversation_id'])
+  })
+
+  it('maps client_-prefixed tool calls to declared tools and drops synthetic slot calls', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: 'client_bash', arguments_delta: '{"command":"echo hi"}' }),
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c2', tool_name: '__trae_client_tool_slot_2', arguments_delta: '{}' }),
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c3', tool_name: 'DeferExecuteTool', arguments_delta: '{"toolName":"client___trae_client_tool_slot_3","params":{}}' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('"tool_calls"')
+    expect(text).toContain('"name":"bash"')
+    expect(text).not.toContain('__trae_client_tool_slot')
+    expect(text).not.toContain('client_bash')
+    expect(text).not.toContain('V5_UNDECLARED_TOOL')
+  })
+
+  it('drops a round that only calls synthetic slots instead of raising an undeclared-tool error', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: '__trae_client_tool_slot_1', arguments_delta: '{}' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).not.toContain('"tool_calls"')
+    expect(text).not.toContain('__trae_client_tool_slot')
+    expect(text).not.toContain('V5_UNDECLARED_TOOL')
+    expect(text).toContain('"finish_reason":"stop"')
   })
 
   it('never forwards a tool call that the client did not declare', async () => {

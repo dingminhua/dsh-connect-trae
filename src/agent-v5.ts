@@ -50,6 +50,7 @@ const PROGRESS_EVENTS = new Set([
 ])
 const MAX_DISCOVERY_ROUNDS = 10
 const TOOL_DISCOVERY = new Set(['ToolSearch', 'DeferExecuteTool'])
+const AGENT_V5_AVAILABLE_TOOL_SLOTS = 10
 const HARD_FINISH_REASONS = new Set(['length', 'content_filter', 'network_error'])
 
 /** Hidden legacy aliases v5 refuses to answer under their old name. */
@@ -194,6 +195,27 @@ function declaredToolsOf(payload: Record<string, unknown>): Map<string, V5Tool> 
 }
 
 const normName = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/** True for synthetic empty-slot names that only satisfy the upstream entry gate. */
+function isSyntheticToolSlot(name: string): boolean {
+  return /^(?:client_)?__trae_client_tool_slot_\d+$/.test(name.trim())
+}
+
+/**
+ * Advertise real client tools as `client_<name>` (same convention as
+ * agent-v3) plus the two discovery tools, then pad empty slots to 10 — the
+ * measured Trae CN entry-gate minimum (9 entries → 403 U002, 10 → 200).
+ * Synthetic slot names are never executable and are dropped again on the
+ * response side.
+ */
+function availableToolListForV5(tools: Map<string, V5Tool>): string[] {
+  const names = [...new Set([
+    ...TOOL_DISCOVERY,
+    ...[...tools.keys()].map(name => `client_${name}`),
+  ])]
+  const length = Math.max(AGENT_V5_AVAILABLE_TOOL_SLOTS, names.length)
+  return Array.from({ length }, (_, index) => names[index] ?? `__trae_client_tool_slot_${index}`)
+}
 
 function resolveDeclared(tools: Map<string, V5Tool>, raw: string, loose = false): V5Tool | undefined {
   const key = raw.trim()
@@ -501,8 +523,8 @@ function buildAgentV5BodyScaled(
   rc['variables'] = JSON.stringify(variables)
 
   const cap = t['run_context']['capabilities']
+  cap['available_tool_list'] = availableToolListForV5(tools)
   if (tools.size > 0) {
-    cap['available_tool_list'] = ['ToolSearch', 'DeferExecuteTool']
     cap['mcp_tool_names'] = { client: [...tools.keys()] }
     cap['mcp_tools'] = [{
       server_name: 'client',
@@ -514,7 +536,6 @@ function buildAgentV5BodyScaled(
       })),
     }]
   } else {
-    cap['available_tool_list'] = []
     cap['mcp_tool_names'] = {}
     cap['mcp_tools'] = []
   }
@@ -586,17 +607,28 @@ interface ParsedCall {
 function unwrapCalls(
   parsed: readonly ParsedCall[],
   tools: Map<string, V5Tool>,
-): { real: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }>, searches: ParsedCall[], invalid: number } {
+): { real: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }>, searches: ParsedCall[], invalid: number, ignored: number } {
   const realCalls: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }> = []
   const searches: ParsedCall[] = []
   let invalid = 0
+  let ignored = 0
   for (const c of parsed) {
+    // Slot names exist only to clear the entry gate; never execute them even
+    // if the model echoes one back.
+    if (isSyntheticToolSlot(c.name)) {
+      ignored += 1
+      continue
+    }
     if (c.name === 'ToolSearch') {
       searches.push(c)
       continue
     }
     if (c.name === 'DeferExecuteTool') {
       const tn = String(c.args['toolName'] ?? c.args['tool_name'] ?? c.args['name'] ?? '').trim()
+      if (isSyntheticToolSlot(tn)) {
+        ignored += 1
+        continue
+      }
       let params: unknown = c.args['params'] ?? c.args['arguments'] ?? c.args['input'] ?? c.args['args'] ?? {}
       if (typeof params === 'string') {
         try { params = JSON.parse(params) as unknown } catch { invalid += 1; continue }
@@ -624,7 +656,7 @@ function unwrapCalls(
       function: { name: declared.name, arguments: JSON.stringify(c.args) },
     })
   }
-  return { real: realCalls, searches, invalid }
+  return { real: realCalls, searches, invalid, ignored }
 }
 
 function classifyV5Failure(status: number, body: string): { status: number, kind: TraeUpstreamErrorKind } | undefined {
@@ -875,7 +907,7 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             }
             parsedCalls.push({ id: slot.id, name: slot.name, args })
           }
-          const { real, searches, invalid } = unwrapCalls(parsedCalls, context.tools)
+          const { real, searches, invalid, ignored } = unwrapCalls(parsedCalls, context.tools)
 
           if (incompleteCalls > 0 || invalid > 0) {
             emitError('Trae v5 returned an incomplete tool call; it was not executed', 'V5_INCOMPLETE_TOOL_CALL')
@@ -883,11 +915,17 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             controller.close()
             return
           }
-          if (finishReason === 'tool_calls' && parsedCalls.length > 0 && real.length === 0 && searches.length === 0) {
+          if (finishReason === 'tool_calls' && parsedCalls.length - ignored > 0 && real.length === 0 && searches.length === 0) {
             emitError('Trae v5 called a tool this client did not declare', 'V5_UNDECLARED_TOOL')
             closed = true
             controller.close()
             return
+          }
+          if (ignored > 0 && real.length === 0 && searches.length === 0 && finishReason === 'tool_calls') {
+            // Every call in this round was a synthetic slot echo: drop those
+            // calls and end as a normal stop instead of asking DSH to execute
+            // or retry a non-existent tool.
+            finishReason = 'stop'
           }
           if (searches.length > 0 && real.length > 0) {
             // ToolSearch is only an internal discovery step. When the same
