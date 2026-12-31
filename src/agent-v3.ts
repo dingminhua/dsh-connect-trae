@@ -50,6 +50,15 @@ const HISTORICAL_IMAGE_PLACEHOLDER = '[历史图片（早前轮次已发过，�
 const AVAILABLE_TERMINAL_TEXT = '<available_terminal>\nNo available terminals. Running command will automatically create a new terminal.\n</available_terminal>'
 /** Trae CN 2026-12-26 rejects short available_tool_list values with 4011. */
 const AGENT_V3_AVAILABLE_TOOL_SLOTS = 16
+/**
+ * `create_agent_task` rejects a serialized `user_input` over 256 KiB with
+ * `HTTP 403 + 4011 access_rejected [U002]`. Only the transport envelope is
+ * capped; the full model-visible transcript lives in `render_context.variables`
+ * and must stay intact.
+ */
+const AGENT_V3_USER_INPUT_MAX_BYTES = 256 * 1024
+/** Keep the transport-only duplicate readable while trimming a very long turn. */
+const AGENT_V3_TRANSPORT_TAIL_CODE_UNITS = 1000
 
 const SYSTEM_ROLES = new Set(['system', 'developer'])
 const TEXT_PART_TYPES = new Set(['text', 'input_text', 'output_text'])
@@ -471,6 +480,31 @@ function renderContent(content: unknown, current: boolean, context: AgentV3Rende
   return pieces.join('\n').trim()
 }
 
+function agentV3UserInputBytes(userInput: unknown): number {
+  return Buffer.byteLength(JSON.stringify(userInput), 'utf8')
+}
+
+/**
+ * The transport copies (`query`, `user_input.messages`, `user_input.query`) are
+ * not what the model reads: for v3, `render_context.variables.user_input`
+ * carries the real prompt (falling back to `variables.input`). When the full
+ * flattened transcript would exceed the transport cap, keep only its tail in
+ * those duplicate copies. `variables` and `raw_rules` are never rewritten.
+ */
+function shortAgentV3TransportPrompt(prompt: string): string {
+  const tail = prompt.slice(-AGENT_V3_TRANSPORT_TAIL_CODE_UNITS)
+  // The flattened prompt is UTF-16; slicing can begin on the low half of an
+  // emoji. Drop that lone surrogate rather than emitting broken text.
+  return /^[\udc00-\udfff]/.test(tail) ? tail.slice(1) : tail
+}
+
+function agentV3TransportQuery(text: string, imageIds: readonly string[]): string {
+  return JSON.stringify([
+    { type: 'text', data: { content: text } },
+    ...imageIds.map(imageId => ({ type: 'image', data: { image_id: imageId } })),
+  ])
+}
+
 function callNameMapOf(messages: readonly unknown[]): Map<string, string> {
   const names = new Map<string, string>()
   for (const raw of messages) {
@@ -870,10 +904,7 @@ export function buildAgentV3TaskBody(
   if (uid === '') throw new Error('Trae credential has no userId')
   if (deviceId === '') throw new Error('Trae identity has no deviceId')
 
-  const query = JSON.stringify([
-    { type: 'text', data: { content: prompt } },
-    ...imageIds.map(imageId => ({ type: 'image', data: { image_id: imageId } })),
-  ])
+  const query = agentV3TransportQuery(prompt, imageIds)
   const variables = renderVariables(uid, deviceId, modelKey, prompt, systemPrompt, identity)
   const rawRules = systemPrompt === ''
     ? []
@@ -943,6 +974,26 @@ export function buildAgentV3TaskBody(
     enable_decouple_model_extra_config: true,
     history_message_limit: 600,
     raw_rules: rawRules,
+  }
+  if (agentV3UserInputBytes(body['user_input']) > AGENT_V3_USER_INPUT_MAX_BYTES) {
+    // Reduce only the wire copies checked by the 256 KiB guard. The full
+    // transcript remains in render_context.variables.input / raw_input /
+    // user_input; unlike PR #177, do not replace those with the tail.
+    const transportPrompt = shortAgentV3TransportPrompt(prompt)
+    const transportQuery = agentV3TransportQuery(transportPrompt, imageIds)
+    const current = body['user_input'] as { id: string }
+    body['query'] = transportQuery
+    body['user_input'] = {
+      id: current.id,
+      messages: [
+        { type: 'text', text_content: transportPrompt },
+        ...imageIds.map(imageId => ({ type: 'image', image_id: imageId })),
+      ],
+      query: transportQuery,
+    }
+    if (agentV3UserInputBytes(body['user_input']) > AGENT_V3_USER_INPUT_MAX_BYTES) {
+      throw new Error('agent-v3 transport user_input exceeds 256 KiB even after trimming duplicate prompt copies')
+    }
   }
   if (typeof payload['reasoning_effort'] === 'string' && payload['reasoning_effort'] !== '') {
     body['reasoning_effort_level'] = payload['reasoning_effort']

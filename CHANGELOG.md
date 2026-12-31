@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+#### agent-v3 `user_input` 超 256 KiB 时保留完整模型上下文
+
+用 4.20.8 重建真实失败会话的第 9 步：`user_input` 为 267,215 字节
+（上限 262,144），上游返回 HTTP 403 `4011 access_rejected [U002]`。
+插件此前把完整 prompt 同时放进传输层 `query`、`user_input.messages`、
+`user_input.query` 与 `render_context.variables`。对照实验确认模型读取的是
+`variables.user_input`（非空优先，空时回退 `variables.input`）；PR #177 把
+`variables.raw_input` / `variables.user_input` 也截成末尾 1,000 字符后，模型
+只看得到短尾，前面的上下文全部丢失。
+
+现在仅当传输层 `user_input` 的 JSON 超过 256 KiB 时，才把 `query`、
+`user_input.messages` 的文本与 `user_input.query` 换成 prompt 末尾最多
+1,000 个 UTF-16 码元（避开被切断的 emoji 代理对），当前轮 image 条目保留；
+`render_context.variables` 与 `raw_rules` 保持原样，未超限请求不触发改写。
+同一真实失败负载复测：传输层从 267,215 降到 2,374 字节，上游 HTTP 200 并
+继续原任务；约 300 KB 的 prompt 也能让模型正确回忆起开头内容。若仅图片条目
+仍使传输层超限，则抛出明确错误，不再发出必被 403 拒绝的请求。
+
 ## 4.20.8 (2026-12-31)
 
 ### Fixes
