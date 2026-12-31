@@ -252,6 +252,126 @@ describe('agent-v3 request body', () => {
     expect(prompt).toContain('Continue directly from the latest tool outputs above.')
   })
 
+  it('keeps the full model-visible prompt in render variables when transport user_input exceeds 256 KiB', () => {
+    const opening = 'OPENING_MARKER: the launch code is VIOLET-9052.'
+    const closing = 'CLOSING_MARKER: answer with the launch code.'
+    const transcript = `${opening}\n${'context line for the long conversation\n'.repeat(6500)}${closing}`
+    const fullPrompt = `User: ${transcript}`
+    const body = buildAgentV3TaskBody({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: transcript }],
+    }, 'deepseek-v4.1-flash', credential, identity)
+
+    const variables = JSON.parse((body['render_context'] as { variables: string }).variables) as Record<string, unknown>
+    expect(variables['input']).toBe(fullPrompt)
+    expect(variables['raw_input']).toBe(fullPrompt)
+    expect(variables['user_input']).toBe(fullPrompt)
+
+    const userInput = body['user_input'] as { messages: Array<{ type: string, text_content?: string }>, query: string }
+    expect(Buffer.byteLength(JSON.stringify(userInput), 'utf8')).toBeLessThanOrEqual(256 * 1024)
+    const tail = fullPrompt.slice(-1000)
+    expect(userInput.messages).toEqual([{ type: 'text', text_content: tail }])
+    expect(JSON.parse(userInput.query)).toEqual([{ type: 'text', data: { content: tail } }])
+    expect(userInput.query).toBe(body['query'])
+    expect(tail).toContain(closing)
+    expect(tail).not.toContain(opening)
+  })
+
+  it('keeps the tool-result transcript and system rules intact when trimming transport copies', () => {
+    const systemPrompt = 'SYSTEM_RULE_MARKER: never discard the supplied evidence.'
+    const toolOutput = `TOOL_START_MARKER\n${'measured output line\n'.repeat(7500)}TOOL_END_MARKER`
+    const body = buildAgentV3TaskBody({
+      model: 'deepseek-v4.1-flash',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: 'Inspect the measurement.' },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'echo', arguments: '{"text":"measure"}' } }],
+        },
+        { role: 'tool', tool_call_id: 'call-1', content: toolOutput },
+      ],
+      tools: [echoTool],
+    }, 'deepseek-v4.1-flash', credential, identity)
+
+    const variables = JSON.parse((body['render_context'] as { variables: string }).variables) as Record<string, unknown>
+    const fullPrompt = String(variables['user_input'])
+    expect(fullPrompt).toContain('## Conversation Transcript')
+    expect(fullPrompt).toContain('TOOL_START_MARKER')
+    expect(fullPrompt).toContain('TOOL_END_MARKER')
+    expect(fullPrompt).toContain('Assistant [tool_call echo(call-1)]: {"text":"measure"}')
+    expect(fullPrompt).toContain('Continue directly from the latest tool outputs above.')
+    expect(variables['input']).toBe(fullPrompt)
+    expect(variables['raw_input']).toBe(fullPrompt)
+    expect(variables['custom_agent_prompt']).toBe(systemPrompt)
+    expect((body['raw_rules'] as Array<{ content: string }>)[0]?.content).toBe(systemPrompt)
+
+    const userInput = body['user_input'] as { messages: Array<{ text_content?: string }> }
+    expect(userInput.messages[0]?.text_content).not.toContain('TOOL_START_MARKER')
+    expect(userInput.messages[0]?.text_content).toContain('TOOL_END_MARKER')
+    expect(Buffer.byteLength(JSON.stringify(userInput), 'utf8')).toBeLessThanOrEqual(256 * 1024)
+  })
+
+  it('preserves current-turn images when the transport text is trimmed', () => {
+    const longText = `look\n${'image context line\n'.repeat(15000)}`
+    const body = buildAgentV3TaskBody({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: longText },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${DEMO_PNG_BASE64}` } },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${DEMO_PNG_BASE64}` } },
+      ] }],
+    }, 'deepseek-v4.1-flash', credential, identity, undefined, ['image-one', 'image-two'])
+
+    const userInput = body['user_input'] as {
+      messages: Array<{ type: string, text_content?: string, image_id?: string }>
+      query: string
+    }
+    expect(userInput.messages.slice(1)).toEqual([
+      { type: 'image', image_id: 'image-one' },
+      { type: 'image', image_id: 'image-two' },
+    ])
+    expect(JSON.parse(userInput.query).slice(1)).toEqual([
+      { type: 'image', data: { image_id: 'image-one' } },
+      { type: 'image', data: { image_id: 'image-two' } },
+    ])
+    expect(JSON.parse(body['query'] as string).slice(1)).toEqual([
+      { type: 'image', data: { image_id: 'image-one' } },
+      { type: 'image', data: { image_id: 'image-two' } },
+    ])
+    expect(Buffer.byteLength(JSON.stringify(userInput), 'utf8')).toBeLessThanOrEqual(256 * 1024)
+
+    const variables = JSON.parse((body['render_context'] as { variables: string }).variables) as Record<string, unknown>
+    expect(variables['user_input']).toContain('[Image #1]')
+    expect(variables['user_input']).toContain('[Image #2]')
+    expect(variables['user_input']).toContain('image context line\n'.repeat(15000).trim())
+  })
+
+  it('trims transport copies at a Unicode boundary without touching render variables', () => {
+    const longText = `${'a'.repeat(140000)}😀${'b'.repeat(999)}`
+    const fullPrompt = `User: ${longText}`
+    const body = buildAgentV3TaskBody({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: longText }],
+    }, 'deepseek-v4.1-flash', credential, identity)
+
+    const variables = JSON.parse((body['render_context'] as { variables: string }).variables) as Record<string, unknown>
+    expect(variables['user_input']).toBe(fullPrompt)
+    const userInput = body['user_input'] as { messages: Array<{ text_content?: string }> }
+    const tail = userInput.messages[0]?.text_content ?? ''
+    expect(tail.length).toBe(999)
+    expect(tail === 'b'.repeat(999)).toBe(true)
+    expect(tail.startsWith('\udc00')).toBe(false)
+  })
+
+  it('rejects an oversized transport envelope explicitly when trimming text cannot fit it', () => {
+    expect(() => buildAgentV3TaskBody({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: 'small prompt' }],
+    }, 'deepseek-v4.1-flash', credential, identity, undefined, ['x'.repeat(256 * 1024)])).toThrow(/transport user_input exceeds 256 KiB/)
+  })
+
   it('encrypts the body so only the request-pin holder can read it', () => {
     const encrypted = encryptAgentV3Body('{"hello":"world"}')
     expect(encrypted.pin).toMatch(/^[0-9a-f]{16}$/)
