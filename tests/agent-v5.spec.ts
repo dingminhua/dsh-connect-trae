@@ -95,9 +95,12 @@ describe('agent-v5 wire format', () => {
     expect(cap['available_tool_list']).toEqual([
       'ToolSearch',
       'DeferExecuteTool',
-      'client_read_file',
-      ...Array.from({ length: 7 }, (_, index) => `__trae_client_tool_slot_${index + 3}`),
+      ...Array.from({ length: 8 }, (_, index) => `__trae_client_tool_slot_${index + 2}`),
     ])
+    // Declared client tools stay in mcp_tools under their real names; v5
+    // reaches them through ToolSearch -> DeferExecuteTool only.
+    const deferredTools = ((cap['mcp_tools'] as Array<Record<string, any>>)[0]?.['tools'] ?? []) as Array<Record<string, unknown>>
+    expect(deferredTools.map(tool => tool['name'])).toEqual(['read_file'])
     const input = body['input'] as Record<string, unknown>
     const um = input['user_message'] as Record<string, unknown>
     const msgs = um['messages'] as Array<Record<string, unknown>>
@@ -106,7 +109,37 @@ describe('agent-v5 wire format', () => {
     expect(JSON.stringify(body)).not.toContain('PLACEHOLDER')
   })
 
-  it('advertises real client_* client tools and pads available_tool_list to 10 slots', () => {
+  it('advertises only discovery tools and tells the model the two-step ToolSearch -> DeferExecuteTool rule', () => {
+    // Captured from Trae CN v5 upstream metadata for deepseek-v4.1-flash-1214:
+    //   allowed_tool_names: ["DeferExecuteTool", "ToolSearch"]
+    //   allowed_deferred_tool_names: ["run_code"]
+    // Listing client_run_code as directly callable makes the model emit a direct
+    // run_code call the gateway silently drops, ending the turn with
+    // finish_reason "tool_calls" and zero tool_call_delta frames.
+    const body = buildAgentV5Body({
+      model: 'deepseek-v4.1-flash-1214',
+      messages: [{ role: 'user', content: 'List the files, then summarize.' }],
+      tools: [{ type: 'function', function: { name: 'run_code', description: 'Execute TypeScript', parameters: { type: 'object', properties: { code: { type: 'string' } } } } }],
+    }, 'deepseek-v4.1-flash-1214', credential, identity, [])
+    const cap = (body['run_context'] as Record<string, any>)['capabilities']
+    expect(cap['available_tool_list']).toEqual([
+      'ToolSearch',
+      'DeferExecuteTool',
+      ...Array.from({ length: 8 }, (_, index) => `__trae_client_tool_slot_${index + 2}`),
+    ])
+    expect(cap['available_tool_list']).not.toContain('client_run_code')
+    // The declared tools stay as deferred MCP tools under their real names.
+    const deferredTools = cap['mcp_tools'][0].tools as Array<Record<string, unknown>>
+    expect(deferredTools.map(tool => tool['name'])).toEqual(['run_code'])
+    const input = body['input'] as Record<string, unknown>
+    const um = input['user_message'] as Record<string, unknown>
+    const prompt = String((um['messages'] as Array<Record<string, unknown>>)[0]?.['text_content'] ?? '')
+    expect(prompt).toContain('ToolSearch')
+    expect(prompt).toContain('DeferExecuteTool')
+    expect(prompt).toContain('run_code')
+  })
+
+  it('keeps client tools deferred under real names and pads available_tool_list to 10 slots', () => {
     const names = ['read_file', 'write_file', 'bash', 'glob', 'grep', 'edit_file', 'web_search', 'subagent']
     const body = buildAgentV5Body({
       model: 'deepseek-v4.1-flash',
@@ -121,9 +154,11 @@ describe('agent-v5 wire format', () => {
     expect(cap['available_tool_list']).toEqual([
       'ToolSearch',
       'DeferExecuteTool',
-      ...names.map(name => `client_${name}`),
+      ...Array.from({ length: 8 }, (_, index) => `__trae_client_tool_slot_${index + 2}`),
     ])
     expect(cap['available_tool_list']).toHaveLength(10)
+    const deferredTools = cap['mcp_tools'][0].tools as Array<Record<string, unknown>>
+    expect(deferredTools.map(tool => tool['name'])).toEqual(names)
   })
 
   it('pads available_tool_list to 10 slots even when no client tools are declared', () => {
