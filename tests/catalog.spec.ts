@@ -21,6 +21,7 @@ import {
   traeModelAcceptsImage,
   traeModelDisplayName,
 } from '../src/catalog.ts'
+import { applyOfficialRoster, parseTraeOfficialRoster } from '../src/official-roster.ts'
 import { TRAE_DIRECTORY_FUNCTIONS } from '../src/solo.ts'
 
 const RAW = discoveredCatalog([{
@@ -37,34 +38,37 @@ describe('Trae catalog', () => {
   it('starts with fallback entries that are text-only but sized', () => {
     const catalog = new TraeCatalog()
     expect(catalog.current()).toEqual(FALLBACK_TRAE_MODELS)
-    expect(catalog.current().some(model => model.id === 'DeepSeek-V4-Flash-Official')).toBe(true)
+    expect(catalog.current().some(model => model.id === 'deepseek-v4.1-flash')).toBe(true)
     // A fallback row must state a real window: DSH fails the whole provider
     // route for a model it cannot size (`INVALID_MODEL_CONTEXT`), which is
     // issue #8 — the route was dead whenever no live directory was available.
     expect(catalog.current().every(model => Number.isInteger(model.contextWindow) && model.contextWindow! > 0)).toBe(true)
-    expect(traeInputModalities(FALLBACK_TRAE_MODELS.find(model => model.id === 'glm-5.2')!)).toEqual(['text'])
-    expect(traeInputModalities(FALLBACK_TRAE_MODELS.find(model => model.id === 'kimi-k2.6')!)).toEqual(['text'])
+    expect(traeInputModalities(FALLBACK_TRAE_MODELS.find(model => model.id === 'glm-5.3')!)).toEqual(['text'])
+    expect(traeInputModalities(FALLBACK_TRAE_MODELS.find(model => model.id === 'kimi-k3')!)).toEqual(['text'])
     expect(traeInputModalities(FALLBACK_TRAE_MODELS.find(model => model.id === 'DeepSeek-V4-Pro-Official')!)).toEqual(['text'])
   })
 
-  it('serves only config_names the live wire roster actually accepts', () => {
-    // The fallback is served verbatim before the first refresh lands and is
-    // never run through `dropDeadModels`, so it must not advertise a row that
-    // `llm_utils_chat` would reject. `auto` was such a row: it is not a Trae
-    // config_name, so selecting it failed with 4001.
-    for (const region of ['cn', 'ai'] as const) {
-      for (const model of fallbackModelsFor(region)) {
-        expect(model.id).not.toBe('auto')
-        expect(model.id.trim()).not.toBe('')
-      }
-    }
-    // The verified CN roster uses the `-Official` suffix
-    // (docs/DS41_CALLABILITY.md); the bare names are not wire ids.
-    const cnIds = FALLBACK_TRAE_MODELS.map(model => model.id)
-    expect(cnIds).toContain('DeepSeek-V4-Flash-Official')
-    expect(cnIds).toContain('DeepSeek-V4-Pro-Official')
-    expect(cnIds).not.toContain('DeepSeek-V4-Flash')
-    expect(cnIds).not.toContain('DeepSeek-V4-Pro')
+  it('uses only measured, chat-callable CN ids and states their route explicitly', () => {
+    expect(FALLBACK_TRAE_MODELS).toEqual([
+      expect.objectContaining({ id: 'DeepSeek-V4-Pro-Official', wireFunction: 'solo_agent', contextWindow: 350_000 }),
+      expect.objectContaining({ id: 'deepseek-v4.1-flash', wireFunction: 'solo_agent', contextWindow: 350_000 }),
+      expect.objectContaining({ id: 'glm-5.3', wireFunction: 'solo_agent', contextWindow: 350_000 }),
+      expect.objectContaining({ id: 'kimi-k3', wireFunction: 'solo_agent', contextWindow: 350_000 }),
+    ])
+    for (const model of FALLBACK_TRAE_MODELS) expect(model.id).not.toBe('auto')
+  })
+
+  it('keeps every fallback id in the catalog after discovery and official filtering (#180/#182)', () => {
+    const rows = FALLBACK_TRAE_MODELS.map(model => ({ id: model.id, name: model.name, multimodal: false, reasoningSupported: true }))
+    const wire = rows.map(model => ({ id: model.id, name: model.name, configSource: 1, usage: 'chat_completion', function: 'solo_agent' }))
+    const live = applyOfficialRoster(
+      withChatCallableFunctions(mergeTraeModelSources(rows, wire), TRAE_DIRECTORY_FUNCTIONS.cn),
+      parseTraeOfficialRoster({ function_configs: [{ function: 'solo_agent', config_info_list: rows.map(row => ({ config_name: row.id, usage: 'chat_completion', is_invisible_to_user: false })) }] }),
+      TRAE_DIRECTORY_FUNCTIONS.cn,
+    )
+    expect(live.rows.map(row => row.id)).toEqual(expect.arrayContaining(rows.map(row => row.id)))
+    const discovered = new Set(live.rows.map(row => row.id))
+    expect(FALLBACK_TRAE_MODELS.every(row => discovered.has(row.id))).toBe(true)
   })
 
   it('carries the upstream multimodal flag onto the catalog row without granting image input by itself', () => {
@@ -841,9 +845,10 @@ describe('only callable models are ever served', () => {
   //   2. the static fallback is written by hand from the verified roster and
   //      is never filtered (filtering it would delete the safety net), so its
   //      ids have to be correct at the source.
-  // The IDE-only models have no wire config on the SOLO channel, so they can
-  // never survive step 1 and must not be added to the fallback in step 2.
-  const IDE_ONLY = ['deepseek-v4.1-flash', 'glm-5.3-flash', 'kimi-k2.8-preview', 'qwen3.8-flash']
+  // A name absent from the measured, visible fallback is not bootstrapped.
+  // The 2027-01-01 CN capture made deepseek-v4.1-flash, glm-5.3-flash and
+  // qwen3.8-flash callable; kimi-k2.8-preview was still hidden (#180/#182).
+  const HIDDEN_AT_FALLBACK = ['kimi-k2.8-preview']
 
   it('keeps a remote row with no wire config, but never offers one in a fallback roster', () => {
     // Reversed 2026-10-02 (issue #19): the row ships even without a wire match,
@@ -860,11 +865,11 @@ describe('only callable models are ever served', () => {
     expect(merged[1]?.wireConfigName).toBeUndefined()
   })
 
-  it('never lists an IDE-only model in either fallback roster', () => {
+  it('never bootstraps a model the vendor hides', () => {
     for (const region of ['cn', 'ai'] as const) {
       for (const model of fallbackModelsFor(region)) {
-        expect(IDE_ONLY).not.toContain(model.id)
-        expect(IDE_ONLY).not.toContain(model.name)
+        expect(HIDDEN_AT_FALLBACK).not.toContain(model.id)
+        expect(HIDDEN_AT_FALLBACK).not.toContain(model.name)
       }
     }
   })

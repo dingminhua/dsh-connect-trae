@@ -125,12 +125,18 @@ export function servedContextWindow(info: Pick<TraeModelInfo, 'contextWindow'>):
  * because this list is served verbatim before the first live refresh lands and
  * it is NOT filtered against the wire map (the wire map can only confirm ids it
  * happens to know, so filtering would delete the safety net exactly when it is
- * needed — see `fallbackModels` in index.ts). The current CN roster was
- * verified against the live remote directory on 2026-09-15
- * (docs/DS41_CALLABILITY.md): `DeepSeek-V4-Flash-Official` and
- * `DeepSeek-V4-Pro-Official` carry the `-Official` suffix, and there is no
- * `auto` config_name — an `auto` row was previously served here and would have
- * failed on selection.
+ * needed — see `fallbackModels` in index.ts).
+ *
+ * Identity must ALSO survive live discovery (issues #180 and #182). DSH pins
+ * the id it was shown on first use; when startup discovery replaces the
+ * catalog, the pin is rebuilt through the host's model map. An id that exists
+ * only in this table then disappears with UNKNOWN_MODEL. These four ids were
+ * each observed in the Remote directory, the `solo_agent` wire roster and the
+ * visible part of the official roster on the same CN account (2027-01-01).
+ * `wireFunction` makes the pre-discovery route explicit too. Older rows
+ * (`DeepSeek-V4-Flash-Official`, `glm-5.2`, `kimi-k2.6`) are not brought back
+ * as extra choices: the wire can still name a retired config, while the
+ * vendor hides it from the model picker.
  *
  * Every row MUST also carry a positive-integer `contextWindow`. DSH rejects an
  * adapter whose model has no usable context (`INVALID_MODEL_CONTEXT`), and that
@@ -141,10 +147,10 @@ export function servedContextWindow(info: Pick<TraeModelInfo, 'contextWindow'>):
  * than cosmetic. See docs/ISSUE8_DIAGNOSIS.md.
  */
 export const FALLBACK_TRAE_MODELS: readonly TraeModelInfo[] = [
-  { id: 'DeepSeek-V4-Flash-Official', name: 'DeepSeek-V4-Flash', contextWindow: 200_000 },
-  { id: 'DeepSeek-V4-Pro-Official', name: 'DeepSeek-V4-Pro', contextWindow: 200_000 },
-  { id: 'glm-5.2', name: 'GLM-5.2', contextWindow: 200_000 },
-  { id: 'kimi-k2.6', name: 'Kimi-K2.6', contextWindow: 200_000 },
+  { id: 'DeepSeek-V4-Pro-Official', name: 'DeepSeek-V4-Pro', contextWindow: 350_000, wireFunction: 'solo_agent' },
+  { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', contextWindow: 350_000, wireFunction: 'solo_agent' },
+  { id: 'glm-5.3', name: 'GLM-5.3', contextWindow: 350_000, wireFunction: 'solo_agent' },
+  { id: 'kimi-k3', name: 'Kimi-K3', contextWindow: 350_000, wireFunction: 'solo_agent' },
 ]
 
 /**

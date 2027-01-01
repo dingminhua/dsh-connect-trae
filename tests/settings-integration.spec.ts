@@ -136,10 +136,10 @@ describe('Trae provider registration', () => {
       })
       expect(ctx.settings.describe().some(entry => entry.ns === Trae.TRAE_SETTINGS_NS)).toBe(true)
       const models = await ctx.llm.listModels('trae')
-      expect(models.map(model => model.id)).toContain('DeepSeek-V4-Flash-Official')
+      expect(models.map(model => model.id)).toContain('deepseek-v4.1-flash')
       expect(models.map(model => model.id)).toContain('DeepSeek-V4-Pro-Official')
-      expect(models.find(model => model.id === 'glm-5.2')?.inputModalities).toEqual(['text'])
-      expect(models.find(model => model.id === 'kimi-k2.6')?.inputModalities).toEqual(['text'])
+      expect(models.find(model => model.id === 'glm-5.3')?.inputModalities).toEqual(['text'])
+      expect(models.find(model => model.id === 'kimi-k3')?.inputModalities).toEqual(['text'])
       expect(models.find(model => model.id === 'DeepSeek-V4-Pro-Official')?.inputModalities).toEqual(['text'])
       // No `auto` row: it is not a Trae config_name, so it could never be called.
       expect(models.map(model => model.id)).not.toContain('auto')
@@ -166,7 +166,7 @@ describe('Trae provider registration', () => {
 
       const models = await ctx.llm.listModels('trae')
       expect(models.find(model => model.id === 'DeepSeek-V4-Pro-Official')?.inputModalities).toEqual(['text', 'image'])
-      expect(models.find(model => model.id === 'DeepSeek-V4-Flash-Official')?.inputModalities).toEqual(['text'])
+      expect(models.find(model => model.id === 'deepseek-v4.1-flash')?.inputModalities).toEqual(['text'])
     } finally { await restore() }
   })
 
@@ -394,7 +394,7 @@ describe('built-in fallback is a safety net, not a filter target', () => {
       await expect.poll(() => ctx.llm.listProviders().map(provider => provider.id)).toContain('trae')
 
       const ids = (await ctx.llm.listModels('trae')).map(model => model.id)
-      for (const fallback of ['DeepSeek-V4-Flash-Official', 'DeepSeek-V4-Pro-Official', 'glm-5.2', 'kimi-k2.6']) {
+      for (const fallback of ['DeepSeek-V4-Pro-Official', 'deepseek-v4.1-flash', 'glm-5.3', 'kimi-k3']) {
         expect(ids).toContain(fallback)
       }
     } finally { await restore() }
@@ -463,7 +463,7 @@ describe('per-region model slots', () => {
       const cnIds = (await ctx.llm.listModels('trae')).map(model => model.id)
       expect(cnIds).not.toContain('gemini-3.1-pro')
       expect(cnIds).not.toContain('gpt-5.4')
-      for (const fallback of ['DeepSeek-V4-Flash-Official', 'glm-5.2']) {
+      for (const fallback of ['deepseek-v4.1-flash', 'glm-5.3']) {
         expect(cnIds).toContain(fallback)
       }
     } finally { await restore() }
