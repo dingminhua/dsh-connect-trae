@@ -38,7 +38,7 @@ describe('Trae loopback shim', () => {
     const response = await fetch(`${shim.baseUrl()}/v1/models`, { headers: { authorization: `Bearer ${shim.token()}` } })
     expect(response.status).toBe(200)
     const body = await response.json() as { data: { id: string }[] }
-    expect(body.data.map(item => item.id)).toContain('DeepSeek-V4-Flash-Official')
+    expect(body.data.map(item => item.id)).toContain('deepseek-v4.1-flash')
   })
 
   it('rejects missing bearer and hostile Host', async () => {
@@ -72,7 +72,7 @@ describe('Trae loopback shim', () => {
     const response = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${shim.token()}` },
-      body: JSON.stringify({ model: 'DeepSeek-V4-Flash-Official', messages: [] }),
+      body: JSON.stringify({ model: 'deepseek-v4.1-flash', messages: [] }),
     })
     expect(response.status).toBe(503)
     expect(await response.text()).toContain('protocol is not configured')
@@ -87,7 +87,7 @@ describe('Trae loopback shim', () => {
     const response = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${shim.token()}` },
-      body: JSON.stringify({ model: 'DeepSeek-V4-Flash-Official', messages: [] }),
+      body: JSON.stringify({ model: 'deepseek-v4.1-flash', messages: [] }),
     })
     expect(response.status).toBe(501)
     expect(await response.text()).toContain('image upload is not supported yet')
