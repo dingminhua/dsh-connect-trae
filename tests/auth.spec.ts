@@ -35,6 +35,16 @@ async function temp(): Promise<string> { const dir = await mkdtemp(join(tmpdir()
 const cliJwtContent = (userId: string, exp: number): string =>
   `${Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ data: { user_id: userId }, iss: 'trae', exp })).toString('base64url')}.sig`
 
+/** One account with both a local CLI JWT and (optionally) a plugin-owned copy. */
+async function cliWithOwn(cliExpiresAtMs: number, own: Record<string, unknown> | undefined, refresh: () => Promise<{ accessToken: string; refreshToken?: string; expiresAtMs: number }> = async () => { throw new Error('unused') }) {
+  const dir = await temp(); const cli = join(dir, 'trae-jwt-token'); const ownPath = join(dir, 'own.json')
+  await writeFile(cli, cliJwtContent('same-user', Math.floor(cliExpiresAtMs / 1000)))
+  if (own !== undefined) await writeFile(ownPath, JSON.stringify({ version: 2, credentials: [own] }))
+  const store = new TraeCredentialStore({ ownPath, refresh })
+  store.candidates = () => [{ edition: 'cn', path: cli, source: 'cli' }]
+  return { store, ownPath }
+}
+
 describe('Trae credential normalization', () => {
   it('normalizes ISO and numeric expiries while exposing only the display username', () => {
     expect(normalizeTraeCredential({ token: 'at', expiredAt: '2030-01-01T00:00:00.000Z', account: { username: 'demo-user', email: 'private@example.com' } }, 'cn', 'desktop')).toMatchObject({
@@ -366,6 +376,73 @@ describe('TraeCredentialStore', () => {
     await store.accounts()
     const persisted = JSON.parse(await readFile(own, 'utf8')) as { credentials: Array<{ accessToken: string; refreshToken?: string }> }
     expect(persisted.credentials[0]).toMatchObject({ accessToken: 'own-refreshable', refreshToken: 'demo-refresh' })
+  })
+
+  it('prefers a usable refreshable own copy to a longer-lived CLI token for the same account', async () => {
+    // The CLI JWT can outlive the plugin copy by days, but it carries no refresh
+    // token. Expiry alone therefore discards the copy the plugin can renew.
+    const now = Date.now()
+    const { store } = await cliWithOwn(now + 7_200_000, {
+      accessToken: 'own-refreshable', refreshToken: 'demo-refresh', userId: 'same-user', host: 'https://api.trae.cn',
+      expiresAtMs: now + 3_600_000, source: 'dsh', edition: 'cn',
+    })
+    await expect(store.current()).resolves.toMatchObject({ accessToken: 'own-refreshable', source: 'dsh' })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'own-refreshable', source: 'dsh' })
+  })
+
+  it('prefers the refreshable own copy when the CLI token expires at the same instant', async () => {
+    const expiresAtMs = Math.floor((Date.now() + 3_600_000) / 1000) * 1000
+    const { store } = await cliWithOwn(expiresAtMs, {
+      accessToken: 'own-refreshable', refreshToken: 'demo-refresh', userId: 'same-user', host: 'https://api.trae.cn',
+      expiresAtMs, source: 'dsh', edition: 'cn',
+    })
+    await expect(store.current()).resolves.toMatchObject({ accessToken: 'own-refreshable', source: 'dsh' })
+  })
+
+  it('refreshes a usable own copy that is inside the refresh margin instead of switching to CLI', async () => {
+    const now = Date.now(); let refreshes = 0
+    const { store } = await cliWithOwn(now + 7_200_000, {
+      accessToken: 'own-expiring-soon', refreshToken: 'demo-refresh', userId: 'same-user', host: 'https://api.trae.cn',
+      expiresAtMs: now + 60_000, source: 'dsh', edition: 'cn',
+    }, async () => {
+      refreshes += 1
+      return { accessToken: 'own-refreshed', refreshToken: 'demo-refresh-2', expiresAtMs: Date.now() + 86_400_000 }
+    })
+    await expect(store.current()).resolves.toMatchObject({ accessToken: 'own-expiring-soon', source: 'dsh' })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'own-refreshed', refreshToken: 'demo-refresh-2', source: 'dsh' })
+    expect(refreshes).toBe(1)
+  })
+
+  it('keeps the CLI token when the own copy has no refresh token', async () => {
+    const now = Date.now()
+    const { store } = await cliWithOwn(now + 7_200_000, {
+      accessToken: 'own-not-refreshable', userId: 'same-user', host: 'https://api.trae.cn',
+      expiresAtMs: now + 3_600_000, source: 'dsh', edition: 'cn',
+    })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: expect.stringContaining('.'), source: 'cli' })
+  })
+
+  it('keeps the CLI token when the own copy has already expired', async () => {
+    const now = Date.now()
+    const { store } = await cliWithOwn(now + 7_200_000, {
+      accessToken: 'own-expired', refreshToken: 'demo-refresh', userId: 'same-user', host: 'https://api.trae.cn',
+      expiresAtMs: now - 60_000, source: 'dsh', edition: 'cn',
+    })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: expect.stringContaining('.'), source: 'cli' })
+  })
+
+  it('still prefers a fresher desktop login over a usable refreshable own copy', async () => {
+    // The preference is for a plugin copy only when the alternative is a
+    // CLI token. A newer desktop session continues to win on its expiry.
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json')
+    const now = Date.now()
+    await writeFile(file, storage('fresh-desktop', now + 7_200_000, undefined, 'same-user'))
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'own-refreshable', refreshToken: 'demo-refresh', userId: 'same-user', host: 'https://api.trae.cn',
+      expiresAtMs: now + 3_600_000, source: 'dsh', edition: 'cn',
+    }] }))
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'fresh-desktop', source: 'desktop' })
   })
 
   it('still keeps the desktop copy when IT is the fresher one', async () => {

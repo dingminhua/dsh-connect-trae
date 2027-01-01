@@ -1662,7 +1662,18 @@ export class TraeCredentialStore {
     const { credentials: desktop } = await this.readDesktopAll()
     const own = await this.readOwns()
     const fusionByOldUid = uidFusionByOldUid([...desktop, ...own])
-    // One entry per ACCOUNT, holding the FRESHEST copy of it.
+    // One entry per ACCOUNT, holding the FRESHEST copy of it, except that a
+    // still-usable refreshable own copy wins over a longer-lived CLI JWT.
+    //
+    // A CLI JWT (`source: 'cli'`) has no refresh token; it can nevertheless
+    // outlive the copy this plugin owns. Choosing it on expiry alone discards
+    // a working DSH credential and leaves the request on a login the plugin
+    // cannot renew. `resolveOne` can refresh an own copy inside its refresh
+    // margin, so an own copy that has not expired and carries a refresh token
+    // is preferred over CLI for the same account. CLI stays the fallback when
+    // the own copy is expired, has no refresh token, or does not exist, and a
+    // fresher desktop login still wins until `mirrorLocalLogins` adopts its
+    // new session.
     //
     // Keeping the desktop copy whenever both exist looks harmless — the desktop
     // file is the Trae app's own login — but it silently discards every refresh
@@ -1687,7 +1698,12 @@ export class TraeCredentialStore {
       if (!this.matchesRegion(credential)) return
       const id = traeAccountId(credential)
       const incumbent = byAccount.get(id)
-      if (incumbent === undefined || credential.expiresAtMs > incumbent.expiresAtMs) byAccount.set(id, credential)
+      const preferRefreshableOwn = credential.source === 'dsh'
+        && credential.refreshToken !== undefined
+        && credential.expiresAtMs > Date.now()
+        && incumbent !== undefined
+        && incumbent.source === 'cli'
+      if (incumbent === undefined || preferRefreshableOwn || credential.expiresAtMs > incumbent.expiresAtMs) byAccount.set(id, credential)
     }
     for (const credential of desktop) consider(withUidFusion(credential, fusionByOldUid))
     // The own copies are accepted for every edition: they are refresh results
