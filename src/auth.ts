@@ -480,7 +480,8 @@ function credentialOfStored(stored: unknown): TraeCredential | undefined {
     account: record['accountName'] === undefined && record['tenantId'] === undefined
       ? undefined
       : { ...record['accountName'] === undefined ? {} : { username: record['accountName'] }, ...record['tenantId'] === undefined ? {} : { tenant_id: record['tenantId'] } },
-    expiredAt: record['expiresAtMs'], refreshExpiredAt: record['refreshExpiredAtMs'],
+    expiredAt: record['expiresAtMs'],
+    refreshExpiredAt: record['refreshExpiresAtMs'] ?? record['refreshExpiredAtMs'],
   }, edition, 'dsh')
 }
 
@@ -668,6 +669,8 @@ export class TraeCredentialStore {
    * a revoked sign-in costs almost nothing.
    */
   private readonly refreshFailedAtMs = new Map<string, number>()
+  /** CLI copies kept only as a fallback when a preferred own refresh fails. */
+  private readonly cliFallbackByCredential = new WeakMap<TraeCredential, TraeCredential>()
   /**
    * The account the NEXT request should bill, when a pool — not the user's
    * binding — is choosing (issue #44).
@@ -1397,12 +1400,16 @@ export class TraeCredentialStore {
       throw new Error(`trae: no signed-in account found (${this.candidates().map(item => item.path).join(' or ')})`)
     }
     if (credential.expiresAtMs > Date.now() + this.refreshMarginMs) return credential
-    if (bound) {
-      this.inflightBound ??= this.refreshNow(credential).finally(() => { this.inflightBound = undefined })
-      return this.inflightBound
+    const refresh = bound
+      ? (this.inflightBound ??= this.refreshNow(credential).finally(() => { this.inflightBound = undefined }))
+      : (this.inflight ??= this.refreshNow(credential).finally(() => { this.inflight = undefined }))
+    try {
+      return await refresh
+    } catch (error) {
+      const fallback = this.cliFallbackByCredential.get(credential)
+      if (fallback !== undefined && fallback.source === 'cli' && fallback.expiresAtMs > Date.now()) return fallback
+      throw error
     }
-    this.inflight ??= this.refreshNow(credential).finally(() => { this.inflight = undefined })
-    return this.inflight
   }
 
   async status(): Promise<{ state: 'signed-in' | 'signed-out'; edition?: TraeEdition; expiresAtMs?: number; source?: TraeCredential['source'] }> {
@@ -1669,11 +1676,12 @@ export class TraeCredentialStore {
     // outlive the copy this plugin owns. Choosing it on expiry alone discards
     // a working DSH credential and leaves the request on a login the plugin
     // cannot renew. `resolveOne` can refresh an own copy inside its refresh
-    // margin, so an own copy that has not expired and carries a refresh token
-    // is preferred over CLI for the same account. CLI stays the fallback when
-    // the own copy is expired, has no refresh token, or does not exist, and a
-    // fresher desktop login still wins until `mirrorLocalLogins` adopts its
-    // new session.
+    // margin, so an own copy with a live refresh token is preferred over CLI
+    // for the same account even when its access token has already expired.
+    // CLI stays the fallback when the own refresh token is expired/absent,
+    // and a fresher desktop login still wins until `mirrorLocalLogins` adopts
+    // its new session. If the preferred own refresh fails, `resolveOne` uses
+    // the remembered CLI copy while it remains valid.
     //
     // Keeping the desktop copy whenever both exist looks harmless — the desktop
     // file is the Trae app's own login — but it silently discards every refresh
@@ -1700,10 +1708,11 @@ export class TraeCredentialStore {
       const incumbent = byAccount.get(id)
       const preferRefreshableOwn = credential.source === 'dsh'
         && credential.refreshToken !== undefined
-        && credential.expiresAtMs > Date.now()
+        && (credential.refreshExpiresAtMs === undefined || credential.refreshExpiresAtMs > Date.now())
         && incumbent !== undefined
         && incumbent.source === 'cli'
       if (incumbent === undefined || preferRefreshableOwn || credential.expiresAtMs > incumbent.expiresAtMs) byAccount.set(id, credential)
+      if (preferRefreshableOwn && incumbent !== undefined) this.cliFallbackByCredential.set(credential, incumbent)
     }
     for (const credential of desktop) consider(withUidFusion(credential, fusionByOldUid))
     // The own copies are accepted for every edition: they are refresh results

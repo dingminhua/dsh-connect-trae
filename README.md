@@ -178,14 +178,13 @@ TraeWork / SOLO 侧那套文生图服务带出来了：在会话里让模型**�
 
 ## 模型覆盖范围
 
-插件提供的是 Trae **SOLO 通道**的模型（`DeepSeek-V4-Flash-Official`、`DeepSeek-V4-Pro-Official`、`GLM-5.3`、`GLM-5.2`、`Kimi-K3`、`MiniMax-M3`、`Qwen3.8-Max`、`Doubao-Seed-*` 等），三个面板均走这条通道。企业池另有一份名录（例如 `DeepSeek-V4.1-Flash` 只有企业池列），所以两边勾选互不覆盖。
+插件提供的是 Trae **SOLO 通道**的模型（`DeepSeek-V4-Pro-Official`、`deepseek-v4.1-flash`、`GLM-5.3`、`Kimi-K3`、`MiniMax-M3`、`Qwen3.8-Max`、`Doubao-Seed-*` 等），三个面板均走这条通道。企业池另有一份名录（例如 `DeepSeek-V4.1-Flash` 只有企业池列），所以两边勾选互不覆盖。
 
-以下 2 个模型目前来自 **TraeCode（Trae IDE）通道**，尚未开放到 SOLO 通道：
+以下模型目前来自 **TraeCode（Trae IDE）通道**，尚未开放到 SOLO 通道：
 
 | 模型 |
 | --- |
 | `kimi-k2.8-preview` |
-| `qwen3.8-flash` |
 
 它们**会出现在模型列表里**（Trae 的目录列出了它们），但插件侧暂时没有可调用它们的通道。卡片上这些行会标出 **「当前通道不支持」**，选中后发送消息会得到一条**明确的错误**，例如：
 

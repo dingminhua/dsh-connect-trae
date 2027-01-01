@@ -3,7 +3,7 @@ import type { TraeDiscoveredModel, TraeDiscoveredReasoning } from './model-metad
 import type { TraeActivityDiscount } from './promo.ts'
 import type { TraeReasoningEffort } from './reasoning.ts'
 import type { TraeReasoningCapability } from './reasoning.ts'
-import type { TraeRegion } from './region.ts'
+import { regionOfPanel, type TraePanel, type TraeRegion } from './region.ts'
 
 export type TraeInputModality = 'text' | 'image'
 
@@ -182,6 +182,19 @@ export const FALLBACK_TRAE_MODELS_AI: readonly TraeModelInfo[] = [
  */
 export function fallbackModelsFor(region: TraeRegion): readonly TraeModelInfo[] {
   return region === 'ai' ? FALLBACK_TRAE_MODELS_AI : FALLBACK_TRAE_MODELS
+}
+
+/** Panel-aware fallback: enterprise bills through legacy `llm_utils_chat`. */
+export function fallbackModelsForPanel(panel: TraePanel): readonly TraeModelInfo[] {
+  const rows = fallbackModelsFor(regionOfPanel(panel))
+  if (panel !== 'enterprise') return rows
+  // `solo_agent` is the CN agent-v3 route, not a legacy chat function. The
+  // enterprise panel shares the CN credential region but never sets agentV3,
+  // so it must keep the normal legacy function selection.
+  return rows.map(model => {
+    const { wireFunction: _wireFunction, ...legacy } = model
+    return legacy
+  })
 }
 
 /** Exact DSH modalities for one catalog entry; absent metadata is text-only. */

@@ -13,6 +13,7 @@ import {
   FALLBACK_TRAE_MODELS,
   FALLBACK_TRAE_MODELS_AI,
   fallbackModelsFor,
+  fallbackModelsForPanel,
   isPromotableWireModel,
   mergeTraeModelSources,
   sanitizeCatalog,
@@ -22,7 +23,7 @@ import {
   traeModelDisplayName,
 } from '../src/catalog.ts'
 import { applyOfficialRoster, parseTraeOfficialRoster } from '../src/official-roster.ts'
-import { TRAE_DIRECTORY_FUNCTIONS } from '../src/solo.ts'
+import { TRAE_AGENT_V3_DIRECTORY_FUNCTIONS, TRAE_DIRECTORY_FUNCTIONS } from '../src/solo.ts'
 
 const RAW = discoveredCatalog([{
   id: 'qwen3.8-max', name: 'Qwen3.8-Max', multimodal: true,
@@ -62,13 +63,18 @@ describe('Trae catalog', () => {
     const rows = FALLBACK_TRAE_MODELS.map(model => ({ id: model.id, name: model.name, multimodal: false, reasoningSupported: true }))
     const wire = rows.map(model => ({ id: model.id, name: model.name, configSource: 1, usage: 'chat_completion', function: 'solo_agent' }))
     const live = applyOfficialRoster(
-      withChatCallableFunctions(mergeTraeModelSources(rows, wire), TRAE_DIRECTORY_FUNCTIONS.cn),
+      withChatCallableFunctions(mergeTraeModelSources(rows, wire), TRAE_AGENT_V3_DIRECTORY_FUNCTIONS),
       parseTraeOfficialRoster({ function_configs: [{ function: 'solo_agent', config_info_list: rows.map(row => ({ config_name: row.id, usage: 'chat_completion', is_invisible_to_user: false })) }] }),
-      TRAE_DIRECTORY_FUNCTIONS.cn,
+      TRAE_AGENT_V3_DIRECTORY_FUNCTIONS,
     )
     expect(live.rows.map(row => row.id)).toEqual(expect.arrayContaining(rows.map(row => row.id)))
     const discovered = new Set(live.rows.map(row => row.id))
     expect(FALLBACK_TRAE_MODELS.every(row => discovered.has(row.id))).toBe(true)
+  })
+
+  it('does not pin the enterprise fallback to the agent-v3-only solo_agent function', () => {
+    expect(fallbackModelsForPanel('cn').every(model => model.wireFunction === 'solo_agent')).toBe(true)
+    expect(fallbackModelsForPanel('enterprise').every(model => model.wireFunction === undefined)).toBe(true)
   })
 
   it('carries the upstream multimodal flag onto the catalog row without granting image input by itself', () => {

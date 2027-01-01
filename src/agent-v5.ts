@@ -50,6 +50,7 @@ const PROGRESS_EVENTS = new Set([
 ])
 const MAX_DISCOVERY_ROUNDS = 10
 const TOOL_DISCOVERY = new Set(['ToolSearch', 'DeferExecuteTool'])
+const AGENT_V5_AVAILABLE_TOOL_SLOTS = 10
 const HARD_FINISH_REASONS = new Set(['length', 'content_filter', 'network_error'])
 
 /** Hidden legacy aliases v5 refuses to answer under their old name. */
@@ -194,6 +195,72 @@ function declaredToolsOf(payload: Record<string, unknown>): Map<string, V5Tool> 
 }
 
 const normName = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/** True for synthetic empty-slot names that only satisfy the upstream entry gate. */
+function isSyntheticToolSlot(name: string): boolean {
+  return /^__trae_client_tool_slot_\d+$/.test(normalizeV5DiscoveryName(name))
+}
+
+/**
+ * Advertise real client tools as `client_<name>` (same convention as
+ * agent-v3) plus the two discovery tools, then pad empty slots to 10 — the
+ * measured Trae CN entry-gate minimum (9 entries → 403 U002, 10 → 200).
+ * Synthetic slot names are never executable and are dropped again on the
+ * response side.
+ */
+function availableToolListForV5(tools: Map<string, V5Tool>): string[] {
+  const names = [...new Set([
+    ...TOOL_DISCOVERY,
+    ...[...tools.keys()].map(name => `client_${name}`),
+  ])]
+  const length = Math.max(AGENT_V5_AVAILABLE_TOOL_SLOTS, names.length)
+  return Array.from({ length }, (_, index) => names[index] ?? `__trae_client_tool_slot_${index}`)
+}
+
+/**
+ * Strip MCP/client namespace variants from a model-emitted tool name. Some v5
+ * responses prefix discovery tools or declared tools with `mcp__client__`,
+ * `client_`, or `client.`; those are naming variants of declared tools, not
+ * extra tools to execute.
+ */
+function normalizeV5DiscoveryName(raw: string): string {
+  return String(raw ?? '').trim()
+    .replace(/^mcp__.+?__/i, '')
+    .replace(/^client[._]/i, '')
+}
+
+function v5ToolNameCandidates(raw: string): string[] {
+  const key = String(raw ?? '').trim()
+  const out: string[] = []
+  const push = (value: string): void => {
+    const item = String(value ?? '').trim()
+    if (item !== '' && !out.includes(item)) out.push(item)
+  }
+  push(key)
+  const withoutMcp = key.replace(/^mcp__.+?__/i, '')
+  push(withoutMcp)
+  push(withoutMcp.replace(/^client[._]/i, ''))
+  push(key.replace(/^client[._]/i, ''))
+  push(key.replace(/^functions[._]/i, ''))
+  return out
+}
+
+/**
+ * Resolve a v5 response tool name against the declared tool map. Accept exact
+ * names and namespace/case/separator variants, but never apply substring
+ * matching (which could turn an unknown `read_something` into `read`).
+ */
+function resolveV5Declared(tools: Map<string, V5Tool>, raw: string): V5Tool | undefined {
+  const candidates = v5ToolNameCandidates(raw)
+  for (const candidate of candidates) {
+    const hit = resolveDeclared(tools, candidate)
+    if (hit !== undefined) return hit
+  }
+  const normalized = new Set(candidates.map(candidate => normName(candidate)).filter(name => name.length >= 2))
+  if (normalized.size === 0) return undefined
+  const hits = [...tools.values()].filter(tool => normalized.has(normName(tool.name)))
+  return hits.length === 1 ? hits[0] : undefined
+}
 
 function resolveDeclared(tools: Map<string, V5Tool>, raw: string, loose = false): V5Tool | undefined {
   const key = raw.trim()
@@ -501,8 +568,8 @@ function buildAgentV5BodyScaled(
   rc['variables'] = JSON.stringify(variables)
 
   const cap = t['run_context']['capabilities']
+  cap['available_tool_list'] = availableToolListForV5(tools)
   if (tools.size > 0) {
-    cap['available_tool_list'] = ['ToolSearch', 'DeferExecuteTool']
     cap['mcp_tool_names'] = { client: [...tools.keys()] }
     cap['mcp_tools'] = [{
       server_name: 'client',
@@ -514,7 +581,6 @@ function buildAgentV5BodyScaled(
       })),
     }]
   } else {
-    cap['available_tool_list'] = []
     cap['mcp_tool_names'] = {}
     cap['mcp_tools'] = []
   }
@@ -544,29 +610,70 @@ function toolSearchResultText(names: unknown, tools: Map<string, V5Tool>): strin
   return `Found ${items.length} tool(s). Use DeferExecuteTool to invoke them.\n\n` + items.join('\n\n')
 }
 
+/**
+ * Merge structured `arguments_delta` payloads from v5. Upstream sends nested
+ * fields as incremental JSON objects (for example one delta for
+ * `questions[0].id`, another for `questions[0].options[0].label`). Arrays must
+ * be merged element-by-element; replacing them drops earlier array content and
+ * turns nested tool arguments into `{ questions: [{}, ...] }`.
+ */
 function mergeDeep(dst: Record<string, unknown>, src: Record<string, unknown>): Record<string, unknown> {
   for (const [k, v] of Object.entries(src)) {
+    if (k === '__proto__' || k === 'prototype' || k === 'constructor') continue
     const cur = dst[k]
-    if (typeof v === 'string') dst[k] = typeof cur === 'string' && cur !== '' ? (v.startsWith(cur) ? v : cur + v) : v
-    else if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+    if (typeof v === 'string') {
+      dst[k] = typeof cur === 'string' && cur !== '' ? (v.startsWith(cur) ? v : cur + v) : v
+    } else if (Array.isArray(v)) {
+      // A shorter cumulative snapshot replaces the old tail; incremental
+      // fragments keep the previous indexes and add/merge the new ones.
+      const out: unknown[] = Array.isArray(cur) ? cur.slice(0, v.length) as unknown[] : []
+      for (let i = 0; i < v.length; i += 1) {
+        const item = v[i] as unknown
+        const old = out[i] as unknown
+        if (typeof item === 'string') {
+          out[i] = typeof old === 'string' && old !== '' ? (item.startsWith(old) ? item : old + item) : item
+        } else if (Array.isArray(item)) {
+          out[i] = mergeDeep({ value: old }, { value: item }).value
+        } else if (item !== null && typeof item === 'object') {
+          out[i] = mergeDeep(
+            old !== null && typeof old === 'object' && !Array.isArray(old) ? old as Record<string, unknown> : {},
+            item as Record<string, unknown>,
+          )
+        } else {
+          out[i] = item
+        }
+      }
+      dst[k] = out
+    } else if (v !== null && typeof v === 'object') {
       dst[k] = mergeDeep(cur !== null && typeof cur === 'object' && !Array.isArray(cur) ? cur as Record<string, unknown> : {}, v as Record<string, unknown>)
-    } else dst[k] = v
+    } else {
+      dst[k] = v
+    }
   }
   return dst
+}
+
+function hasUnsafeArgumentKey(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasUnsafeArgumentKey)
+  if (value === null || typeof value !== 'object') return false
+  return Object.entries(value as Record<string, unknown>).some(([key, item]) =>
+    key === '__proto__' || key === 'prototype' || key === 'constructor' || hasUnsafeArgumentKey(item))
 }
 
 function mergeToolArgs(pieces: readonly string[]): Record<string, unknown> | undefined {
   const effective = pieces.filter(piece => piece !== '')
   try {
     const whole = JSON.parse(effective.join('')) as unknown
-    if (whole !== null && typeof whole === 'object' && !Array.isArray(whole)) return whole as Record<string, unknown>
+    if (whole === null || typeof whole !== 'object' || Array.isArray(whole) || hasUnsafeArgumentKey(whole)) return undefined
+    return whole as Record<string, unknown>
   } catch { /* streamed fragments */ }
   let out: Record<string, unknown> = {}
   let completePieces = 0
   for (const p of effective) {
     try {
       const o = JSON.parse(p) as unknown
-      if (o !== null && typeof o === 'object' && !Array.isArray(o)) out = mergeDeep(out, o as Record<string, unknown>)
+      if (o === null || typeof o !== 'object' || Array.isArray(o) || hasUnsafeArgumentKey(o)) return undefined
+      out = mergeDeep(out, o as Record<string, unknown>)
       completePieces += 1
     } catch { /* partial fragment */ }
   }
@@ -586,24 +693,40 @@ interface ParsedCall {
 function unwrapCalls(
   parsed: readonly ParsedCall[],
   tools: Map<string, V5Tool>,
-): { real: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }>, searches: ParsedCall[], invalid: number } {
+): { real: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }>, searches: ParsedCall[], invalid: number, ignored: number, unresolved: string[] } {
   const realCalls: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }> = []
   const searches: ParsedCall[] = []
+  const unresolved: string[] = []
   let invalid = 0
+  let ignored = 0
   for (const c of parsed) {
-    if (c.name === 'ToolSearch') {
+    // Slot names exist only to clear the entry gate; never execute them even
+    // if the model echoes one back.
+    if (isSyntheticToolSlot(c.name)) {
+      ignored += 1
+      continue
+    }
+    const discoveryName = normalizeV5DiscoveryName(c.name)
+    if (discoveryName === 'ToolSearch') {
       searches.push(c)
       continue
     }
-    if (c.name === 'DeferExecuteTool') {
+    if (discoveryName === 'DeferExecuteTool') {
       const tn = String(c.args['toolName'] ?? c.args['tool_name'] ?? c.args['name'] ?? '').trim()
+      if (isSyntheticToolSlot(tn)) {
+        ignored += 1
+        continue
+      }
       let params: unknown = c.args['params'] ?? c.args['arguments'] ?? c.args['input'] ?? c.args['args'] ?? {}
       if (typeof params === 'string') {
         try { params = JSON.parse(params) as unknown } catch { invalid += 1; continue }
       }
       if (params === null || typeof params !== 'object' || Array.isArray(params)) { invalid += 1; continue }
-      const declared = resolveDeclared(tools, tn) ?? resolveDeclared(tools, tn.replace(/^client_/, ''))
-      if (declared === undefined || TOOL_DISCOVERY.has(declared.name)) continue
+      const declared = resolveV5Declared(tools, tn)
+      if (declared === undefined || TOOL_DISCOVERY.has(declared.name)) {
+        unresolved.push(tn || '(empty)')
+        continue
+      }
       const resolvedArgs = params !== null && typeof params === 'object' && !Array.isArray(params)
         ? params as Record<string, unknown>
         : {}
@@ -615,8 +738,11 @@ function unwrapCalls(
       })
       continue
     }
-    const declared = resolveDeclared(tools, c.name) ?? resolveDeclared(tools, c.name.replace(/^client_/, ''))
-    if (declared === undefined || TOOL_DISCOVERY.has(declared.name)) continue
+    const declared = resolveV5Declared(tools, c.name)
+    if (declared === undefined || TOOL_DISCOVERY.has(declared.name)) {
+      unresolved.push(c.name || '(empty)')
+      continue
+    }
     realCalls.push({
       index: realCalls.length,
       id: c.id || `call_${randomBytes(8).toString('hex')}`,
@@ -624,7 +750,7 @@ function unwrapCalls(
       function: { name: declared.name, arguments: JSON.stringify(c.args) },
     })
   }
-  return { real: realCalls, searches, invalid }
+  return { real: realCalls, searches, invalid, ignored, unresolved }
 }
 
 function classifyV5Failure(status: number, body: string): { status: number, kind: TraeUpstreamErrorKind } | undefined {
@@ -867,7 +993,13 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
           const parsedCalls: ParsedCall[] = []
           let incompleteCalls = 0
           for (const slot of slots.values()) {
-            if (slot.name === '') continue
+            if (slot.name === '' && slot.id === '' && slot.pieces.length === 0) continue
+            // Synthetic slots are never executable. Ignore them before parsing
+            // so a truncated placeholder argument cannot fail a real tool round.
+            if (isSyntheticToolSlot(slot.name)) {
+              parsedCalls.push({ id: slot.id, name: slot.name, args: {} })
+              continue
+            }
             const args = mergeToolArgs(slot.pieces)
             if (args === undefined) {
               incompleteCalls += 1
@@ -875,7 +1007,7 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             }
             parsedCalls.push({ id: slot.id, name: slot.name, args })
           }
-          const { real, searches, invalid } = unwrapCalls(parsedCalls, context.tools)
+          const { real, searches, invalid, ignored, unresolved } = unwrapCalls(parsedCalls, context.tools)
 
           if (incompleteCalls > 0 || invalid > 0) {
             emitError('Trae v5 returned an incomplete tool call; it was not executed', 'V5_INCOMPLETE_TOOL_CALL')
@@ -883,11 +1015,24 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             controller.close()
             return
           }
-          if (finishReason === 'tool_calls' && parsedCalls.length > 0 && real.length === 0 && searches.length === 0) {
-            emitError('Trae v5 called a tool this client did not declare', 'V5_UNDECLARED_TOOL')
+          if (finishReason === 'tool_calls' && parsedCalls.length - ignored > 0 && real.length === 0 && searches.length === 0) {
+            const unknownNames = [...new Set(unresolved)]
+            context.log?.('v5 undeclared tool call', {
+              unknownNames,
+              parsedNames: parsedCalls.map(call => call.name),
+              declaredTools: [...context.tools.keys()],
+              ignored,
+            })
+            emitError(`Trae v5 called a tool this client did not declare${unknownNames.length > 0 ? `: ${unknownNames.join(', ')}` : ''}`, 'V5_UNDECLARED_TOOL')
             closed = true
             controller.close()
             return
+          }
+          if (ignored > 0 && real.length === 0 && searches.length === 0 && finishReason === 'tool_calls') {
+            // Every call in this round was a synthetic slot echo: drop those
+            // calls and end as a normal stop instead of asking DSH to execute
+            // or retry a non-existent tool.
+            finishReason = 'stop'
           }
           if (searches.length > 0 && real.length > 0) {
             // ToolSearch is only an internal discovery step. When the same
@@ -905,17 +1050,33 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
               controller.close()
               return
             }
-            const results = searches.map(c => {
-              const a = c.args
-              const names = Array.isArray(a['tool_names']) ? a['tool_names']
-                : Array.isArray(a['names']) ? a['names']
-                : a['tool_name'] !== undefined ? [a['tool_name']]
-                : a['query'] !== undefined ? [a['query']] : []
+            // A v5 discovery round must return exactly one tool result for
+            // every source call in that round. Filtering out unknown/ignored
+            // calls and only returning ToolSearch results triggers upstream
+            // 5300001 "tool batch must cover all source calls exactly once".
+            // Return an error result for non-discovery calls without ever
+            // executing them.
+            const results = parsedCalls.map(c => {
+              const callId = c.id || `call_${randomBytes(8).toString('hex')}`
+              if (normalizeV5DiscoveryName(c.name) === 'ToolSearch') {
+                const a = c.args
+                const names = Array.isArray(a['tool_names']) ? a['tool_names']
+                  : Array.isArray(a['names']) ? a['names']
+                  : a['tool_name'] !== undefined ? [a['tool_name']]
+                  : a['query'] !== undefined ? [a['query']] : []
+                return {
+                  tool_call_id: callId,
+                  tool_name: 'ToolSearch',
+                  status: 'success',
+                  content: toolSearchResultText(names, context.tools),
+                  is_truncated: false,
+                }
+              }
               return {
-                tool_call_id: c.id || `call_${randomBytes(8).toString('hex')}`,
-                tool_name: 'ToolSearch',
-                status: 'success',
-                content: toolSearchResultText(names, context.tools),
+                tool_call_id: callId,
+                tool_name: c.name || 'unknown',
+                status: 'error',
+                content: `Tool call ${c.name || 'unknown'} was not executed in this discovery round; load its schema and call it again.`,
                 is_truncated: false,
               }
             })

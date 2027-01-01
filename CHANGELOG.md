@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.20.9 (2027-01-01)
 
 ### Fixes
 
@@ -24,11 +24,38 @@
 可刷新的自有凭据，也会被它盖掉。结果下一次请求拿到的是无法续期的 CLI 登录，可能被上游以
 HTTP 401 / code 1001 拒绝，而同一账号的自有凭据仍能正常完成请求。
 
-现在，同一账号的候选里若有未过期且带 `refreshToken` 的自有凭据（`source: 'dsh'`），而当前
-保留的是 CLI 凭据，就优先保留自有凭据；临近到期时仍由 `resolveOne()` 刷新。自有凭据已过期或
-没有 refresh token 时仍可回退 CLI；纯 CLI 登录不受影响；到期更晚的桌面登录也仍优先于自有
-副本。新增 6 个回归测试，其中 3 个在修复前失败；覆盖更晚的 CLI、同一时刻到期、刷新窗口内
-续期、不可刷新与已过期的回退、以及较新桌面登录不被自有副本覆盖。
+现在，同一账号的候选里只要带仍有效的 `refreshToken` 的自有凭据（`source: 'dsh'`），
+就优先于 CLI；access token 已过期但 refresh token 仍有效时也会先走自有凭据刷新。refresh
+token 已过期或不存在时回退 CLI；纯 CLI 登录不受影响；到期更晚的桌面登录仍优先。自有
+刷新失败且 CLI 仍有效时，`resolveOne()` 回退到该 CLI 副本。修复 Own 文件读写端
+`refreshExpiresAtMs` / `refreshExpiredAtMs` 键名不一致，避免刷新到期元数据丢失。
+
+#### CN agent-v5 补齐 10 槽准入并修复工具参数/续轮（issue #184 / PR #183）
+
+v5 的 `available_tool_list` 少于 10 项会被上游以 HTTP 403 `4011 U002` 拒绝，4.20.8 在
+无工具时只广告 0 项、带工具时只广告 2 个发现工具，因此极小请求也会失败并回退到 v3。
+现在广告 `ToolSearch`、`DeferExecuteTool`、全部真实 `client_<name>` 工具，不足 10 项时
+才补 `__trae_client_tool_slot_N`；真实工具不截断。响应侧过滤合成槽，兼容 `mcp__server__`、
+`client_`、`client.` 命名空间，未知工具报错带具体名字且不做子串模糊匹配。
+
+嵌套 `arguments_delta` 按数组下标深合并，缩短的累计快照会替换旧尾部；ToolSearch 续轮
+为每个 source call 返回恰好一条结果，包括未知/占位/无名调用，避免 `5300001`。参数解析
+拒绝数组、null、标量与 `__proto__` / `constructor` / `prototype` 危险键，防止误执行和
+原型污染。subagent 委派任务在 v5 首轮即可正常返回 `subagent` 工具调用（issue #181）。
+
+#### CN 启动模型 ID 与 live 目录对齐（issues #180 / #182 / PR #186）
+
+`FALLBACK_TRAE_MODELS` 原先混用 wire config_name 与 remote id，且包含会被官方名册隐藏的
+`glm-5.2` / `kimi-k2.6`；DSH pin 的 fallback id 在 live discovery 落地后可能变成
+`UNKNOWN_MODEL`。现在 CN 启动项改为实测同时存在于 Remote、`solo_agent` wire 与官方可见
+名册的四个 id，并显式标注 `solo_agent`。企业面板共享 CN 凭据但走 legacy `llm_utils_chat`，
+因此其 fallback 会移除 `solo_agent` 标记，使用正常 legacy 函数选择。已保存的旧 id 需要
+手动重选一次，插件不会静默把旧模型替换成另一个模型。
+
+验证：`pnpm run check` 138 个文件 / 1904 个测试通过；真实 CN v5 无工具请求返回
+`pong`，`subagent` 委派在 `deepseek-v4.1-flash` 与 `DeepSeek-V4-Pro-Official` 均首轮
+返回 `tool_calls`。
+
 ## 4.20.8 (2026-12-31)
 
 ### Fixes

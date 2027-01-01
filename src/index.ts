@@ -44,7 +44,7 @@ import type { TraeAdapter } from './adapter.ts'
 import { isTraeAccountId, traeAccountId, traeAccountIdMatches, TraeCredentialStore, type TraeCredential } from './auth.ts'
 import { piAiRuntimeInfo } from './pi-ai-runtime.ts'
 import type { TraeActivityDiscount } from './promo.ts'
-import { applyImageSelection, applyUnreachableVerdict, deriveCatalog, discoveredCatalog, displayedCatalog, FALLBACK_CONTEXT_WINDOW, FALLBACK_TRAE_MODELS, fallbackModelsFor, mergeTraeModelSources, sanitizeCatalog, servedContextWindow, TraeCatalog, traeInputModalities, traeModelDisplayName, withChatCallableFunctions, type TraeModelInfo } from './catalog.ts'
+import { applyImageSelection, applyUnreachableVerdict, deriveCatalog, discoveredCatalog, displayedCatalog, FALLBACK_CONTEXT_WINDOW, FALLBACK_TRAE_MODELS, fallbackModelsForPanel, mergeTraeModelSources, sanitizeCatalog, servedContextWindow, TraeCatalog, traeInputModalities, traeModelDisplayName, withChatCallableFunctions, type TraeModelInfo } from './catalog.ts'
 import { refreshTraeCredential, type TraeRefreshDevice } from './refresh.ts'
 import { checkinDeviceIdOf, checkinRetryDeviceIdOf, readTraeIdentity, resolveTraeIdentity, type TraeIdentity } from './identity.ts'
 import { traeStorageCandidates, type TraeEdition } from './paths.ts'
@@ -119,7 +119,7 @@ export {
   type TraeRegion,
   type TraeRegionGateways,
 } from './region.ts'
-export { applyContextBudgets, applyImageSelection, applyUnreachableVerdict, deriveCatalog, discoveredCatalog, FALLBACK_CONTEXT_WINDOW, FALLBACK_TRAE_MODELS, FALLBACK_TRAE_MODELS_AI, fallbackModelsFor, isPromotableWireModel, mergeTraeModelSources, sanitizeCatalog, servedContextWindow, TraeCatalog, traeInputModalities, traeModelDisplayName, withChatCallableFunctions, type TraeContextBudget, type TraeInputModality, type TraeModelInfo, type TraeWireModel } from './catalog.ts'
+export { applyContextBudgets, applyImageSelection, applyUnreachableVerdict, deriveCatalog, discoveredCatalog, FALLBACK_CONTEXT_WINDOW, FALLBACK_TRAE_MODELS, FALLBACK_TRAE_MODELS_AI, fallbackModelsFor, fallbackModelsForPanel, isPromotableWireModel, mergeTraeModelSources, sanitizeCatalog, servedContextWindow, TraeCatalog, traeInputModalities, traeModelDisplayName, withChatCallableFunctions, type TraeContextBudget, type TraeInputModality, type TraeModelInfo, type TraeWireModel } from './catalog.ts'
 export { decryptTraeStorageValue, parseTraeAuthValue, parseTraeStorageDocument } from './decrypt.ts'
 export { identityHeaders, pickTraeStorageIdentity, readTraeCliIdentity, readTraeIdentity, resolveTraeIdentity, type TraeIdentity } from './identity.ts'
 export { parseObservedModelConfig, type TraeObservedModelConfig } from './model-config.ts'
@@ -958,7 +958,7 @@ export function apply(ctx: Context, config: Config): void {
   // the enterprise panel reuses the CN list, which is the closest safety net it
   // has when its own directory has never been refreshed.
   const fallbackModels = (value: Config, panel: TraePanel): readonly TraeModelInfo[] =>
-    applyImageSelection(fallbackModelsFor(regionOfPanel(panel)), imageSet(value, panel))
+    applyImageSelection(fallbackModelsForPanel(panel), imageSet(value, panel))
   const derive = (value: Config, raw: readonly TraeModelInfo[], panel: TraePanel): readonly TraeModelInfo[] => {
     const selectedImages = imageSet(value, panel)
     const state = regionStateOf(value, panel)
@@ -1009,7 +1009,7 @@ export function apply(ctx: Context, config: Config): void {
     }
     if (state.lastCatalog?.length) return displayedCatalog(state.lastCatalog, keys)
     if (panel === 'cn' && value.models?.length) return displayedCatalog(value.models, keys)
-    return fallbackModelsFor(regionOfPanel(panel))
+    return fallbackModelsForPanel(panel)
   }
   /**
    * Legacy migration for the pre-split single `accountId`: its region is

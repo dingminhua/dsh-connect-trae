@@ -173,14 +173,13 @@ The text-to-image service behind TraeWork / SOLO is now reachable from a DSH con
 
 ## Model coverage
 
-This plugin serves models from Trae's **SOLO channel** (`DeepSeek-V4-Flash-Official`, `DeepSeek-V4-Pro-Official`, `GLM-5.3`, `GLM-5.2`, `Kimi-K3`, `MiniMax-M3`, `Qwen3.8-Max`, `Doubao-Seed-*`, …), for both the domestic and international sides.
+This plugin serves models from Trae's **SOLO channel** (`DeepSeek-V4-Pro-Official`, `deepseek-v4.1-flash`, `GLM-5.3`, `Kimi-K3`, `MiniMax-M3`, `Qwen3.8-Max`, `Doubao-Seed-*`, …), for both the domestic and international sides.
 
-The following two models currently come from the **TraeCode (Trae IDE) channel** and have **not** been opened up to the SOLO channel:
+The following model currently comes from the **TraeCode (Trae IDE) channel** and has **not** been opened up to the SOLO channel:
 
 | Model |
 | --- |
 | `kimi-k2.8-preview` |
-| `qwen3.8-flash` |
 
 They **do appear in the model list** (Trae's directory advertises them), but the plugin has no channel that can call them yet. Those rows are labelled **"Not available on this channel"** in the card, and sending a message with one selected produces an **explicit error**, for example:
 
