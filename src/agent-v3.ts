@@ -51,6 +51,35 @@ const AVAILABLE_TERMINAL_TEXT = '<available_terminal>\nNo available terminals. R
 /** Trae CN 2026-12-26 rejects short available_tool_list values with 4011. */
 const AGENT_V3_AVAILABLE_TOOL_SLOTS = 16
 
+/**
+ * Trae CN agent-v3 `create_agent_task` refuses a task whose `user_input` JSON
+ * exceeds 256 KiB (262144 UTF-8 bytes) with HTTP 403 `4011 access_rejected
+ * [U002]`. That is a size guard, not a rate limit: retrying the same body never
+ * gets through (magpie 0.2.115 measured 262143 bytes passing, 262147 rejected).
+ * `user_input` carries the prompt twice (`messages[0].text_content` and
+ * `query`), so a flattened transcript of roughly 120 KiB is already over it.
+ */
+const AGENT_V3_USER_INPUT_MAX_BYTES = 256 * 1024
+/** UTF-16 code units kept in the duplicated copies once `user_input` overflows. */
+const AGENT_V3_SHORT_TAIL_CHARS = 1000
+
+function agentV3UserInputBytes(userInput: unknown): number {
+  return Buffer.byteLength(JSON.stringify(userInput), 'utf8')
+}
+
+/** Last N code units of the prompt, never starting on a lone low surrogate. */
+function shortOfAgentV3Prompt(prompt: string): string {
+  return prompt.slice(-AGENT_V3_SHORT_TAIL_CHARS).replace(/^[\udc00-\udfff]/, '')
+}
+
+/** The `query` string, shared by the top-level field and `user_input.query`. */
+function agentV3Query(text: string, imageIds: readonly string[]): string {
+  return JSON.stringify([
+    { type: 'text', data: { content: text } },
+    ...imageIds.map(imageId => ({ type: 'image', data: { image_id: imageId } })),
+  ])
+}
+
 const SYSTEM_ROLES = new Set(['system', 'developer'])
 const TEXT_PART_TYPES = new Set(['text', 'input_text', 'output_text'])
 const IMAGE_PART_TYPES = new Set(['image_url', 'image', 'input_image'])
@@ -870,10 +899,7 @@ export function buildAgentV3TaskBody(
   if (uid === '') throw new Error('Trae credential has no userId')
   if (deviceId === '') throw new Error('Trae identity has no deviceId')
 
-  const query = JSON.stringify([
-    { type: 'text', data: { content: prompt } },
-    ...imageIds.map(imageId => ({ type: 'image', data: { image_id: imageId } })),
-  ])
+  const query = agentV3Query(prompt, imageIds)
   const variables = renderVariables(uid, deviceId, modelKey, prompt, systemPrompt, identity)
   const rawRules = systemPrompt === ''
     ? []
@@ -943,6 +969,32 @@ export function buildAgentV3TaskBody(
     enable_decouple_model_extra_config: true,
     history_message_limit: 600,
     raw_rules: rawRules,
+  }
+  // Only `user_input` is measured against the ceiling. Leave the body built
+  // above untouched while it fits (the common case); when it overflows, keep
+  // the whole prompt in `render_context.variables` (input / raw_input /
+  // user_input), which the gateway renders the transcript from and which is
+  // outside the guard, and replace only the duplicated transport copies the
+  // guard counts: `user_input.messages[].text_content`, `user_input.query`
+  // and the top-level `query`. `raw_rules` keeps the full system prompt too.
+  if (agentV3UserInputBytes(body['user_input']) > AGENT_V3_USER_INPUT_MAX_BYTES) {
+    const tail = shortOfAgentV3Prompt(prompt)
+    const tailQuery = agentV3Query(tail, imageIds)
+    body['query'] = tailQuery
+    body['user_input'] = {
+      id: randomBytes(12).toString('hex'),
+      messages: [
+        { type: 'text', text_content: tail },
+        ...imageIds.map(imageId => ({ type: 'image', image_id: imageId })),
+      ],
+      query: tailQuery,
+    }
+    // Current-turn image entries are copied along; a turn carrying enough of
+    // them can exceed the ceiling on its own. Fail loudly instead of sending
+    // a request that is bound to come back as a mislabelled 429.
+    if (agentV3UserInputBytes(body['user_input']) > AGENT_V3_USER_INPUT_MAX_BYTES) {
+      throw new Error('agent-v3 user_input exceeds 256 KiB even with the short tail')
+    }
   }
   if (typeof payload['reasoning_effort'] === 'string' && payload['reasoning_effort'] !== '') {
     body['reasoning_effort_level'] = payload['reasoning_effort']
