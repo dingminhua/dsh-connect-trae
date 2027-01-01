@@ -584,6 +584,31 @@ describe('runTraeAgentV5Chat', () => {
     expect(text).not.toContain('V5_UNDECLARED_TOOL')
   })
 
+  it('maps MCP and client namespace variants to declared v5 tools', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: 'mcp__client__bash', arguments_delta: '{"command":"echo direct"}' }),
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c2', tool_name: 'mcp__client__DeferExecuteTool', arguments_delta: '{"toolName":"mcp__client__read_file","params":{"path":"a.txt"}}' }),
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c3', tool_name: 'client.Read_file', arguments_delta: '{"path":"b.txt"}' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [
+        { type: 'function', function: { name: 'bash', parameters: { type: 'object' } } },
+        { type: 'function', function: { name: 'read_file', parameters: { type: 'object' } } },
+      ],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('"name":"bash"')
+    expect(text).toContain('"name":"read_file"')
+    expect(text).not.toContain('mcp__client__')
+    expect(text).not.toContain('client.Read_file')
+    expect(text).not.toContain('V5_UNDECLARED_TOOL')
+  })
+
   it('drops a round that only calls synthetic slots instead of raising an undeclared-tool error', async () => {
     const fetchImpl = vi.fn(async () => sse([
       agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: '__trae_client_tool_slot_1', arguments_delta: '{}' }),
@@ -615,7 +640,58 @@ describe('runTraeAgentV5Chat', () => {
     if (result === undefined || !result.ok) return
     const text = await readSsePayload(result.response)
     expect(text).toContain('V5_UNDECLARED_TOOL')
+    expect(text).toContain('did not declare: bash')
     expect(text).not.toContain('"tool_calls"')
+  })
+
+  it('names an unknown v5 tool and does not fuzzy-match a declared neighbor', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('tool_call_delta', { tool_call_id: 'c1', tool_name: 'read_something', arguments_delta: '{"path":"secret"}' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'read', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('V5_UNDECLARED_TOOL')
+    expect(text).toContain('did not declare: read_something')
+    expect(text).not.toContain('"tool_calls"')
+  })
+
+  it('accepts a namespaced ToolSearch in the internal discovery continuation', async () => {
+    const calls: Array<{ body: string, headers: Record<string, string> }> = []
+    const responses = [
+      sse([
+        agentV3ishEvent('context_config', { context_id: 'ctx_ns' }),
+        agentV3ishEvent('history', { history: { history_id: 'hist_ns', conversation_id: 'conv_ns', agent_run_id: 'arun_ns' } }),
+        agentV3ishEvent('tool_call_delta', { tool_call_id: 'ts_ns', tool_name: 'mcp__client__ToolSearch', arguments_delta: '{"tool_names":["bash"]}' }),
+        agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+      ]),
+      sse([agentV3ishEvent('output_text_delta', { delta: 'namespaced done' }), agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'stop' })]),
+    ]
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls.push({ body: String(init?.body ?? ''), headers: (init?.headers ?? {}) as Record<string, string> })
+      return responses.shift() ?? new Response('empty', { status: 500 })
+    }) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'Use bash' }],
+      tools: [{ type: 'function', function: { name: 'bash', description: 'run', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    expect(await readSsePayload(result.response)).toContain('namespaced done')
+    expect(calls).toHaveLength(2)
+    const secondPlain = JSON.parse(unsealAgentV5BodyForTest(
+      calls[1]!.body, calls[1]!.headers['x-request-pin'] ?? '', calls[1]!.headers['x-requested-at'] ?? '',
+    )) as Record<string, any>
+    const results = secondPlain['input'].tool_results.results as Array<Record<string, unknown>>
+    expect(results[0]).toMatchObject({ tool_call_id: 'ts_ns', tool_name: 'ToolSearch', status: 'success' })
+    expect(String(results[0]!['content'])).toContain('bash')
   })
 
   it('drops a truncated tool argument stream instead of executing an empty object', async () => {

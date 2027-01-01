@@ -217,6 +217,51 @@ function availableToolListForV5(tools: Map<string, V5Tool>): string[] {
   return Array.from({ length }, (_, index) => names[index] ?? `__trae_client_tool_slot_${index}`)
 }
 
+/**
+ * Strip MCP/client namespace variants from a model-emitted tool name. Some v5
+ * responses prefix discovery tools or declared tools with `mcp__client__`,
+ * `client_`, or `client.`; those are naming variants of declared tools, not
+ * extra tools to execute.
+ */
+function normalizeV5DiscoveryName(raw: string): string {
+  return String(raw ?? '').trim()
+    .replace(/^mcp__[^_]+__/i, '')
+    .replace(/^client[._]/i, '')
+}
+
+function v5ToolNameCandidates(raw: string): string[] {
+  const key = String(raw ?? '').trim()
+  const out: string[] = []
+  const push = (value: string): void => {
+    const item = String(value ?? '').trim()
+    if (item !== '' && !out.includes(item)) out.push(item)
+  }
+  push(key)
+  const withoutMcp = key.replace(/^mcp__[^_]+__/i, '')
+  push(withoutMcp)
+  push(withoutMcp.replace(/^client[._]/i, ''))
+  push(key.replace(/^client[._]/i, ''))
+  push(key.replace(/^functions[._]/i, ''))
+  return out
+}
+
+/**
+ * Resolve a v5 response tool name against the declared tool map. Accept exact
+ * names and namespace/case/separator variants, but never apply substring
+ * matching (which could turn an unknown `read_something` into `read`).
+ */
+function resolveV5Declared(tools: Map<string, V5Tool>, raw: string): V5Tool | undefined {
+  const candidates = v5ToolNameCandidates(raw)
+  for (const candidate of candidates) {
+    const hit = resolveDeclared(tools, candidate)
+    if (hit !== undefined) return hit
+  }
+  const normalized = new Set(candidates.map(candidate => normName(candidate)).filter(name => name.length >= 2))
+  if (normalized.size === 0) return undefined
+  const hits = [...tools.values()].filter(tool => normalized.has(normName(tool.name)))
+  return hits.length === 1 ? hits[0] : undefined
+}
+
 function resolveDeclared(tools: Map<string, V5Tool>, raw: string, loose = false): V5Tool | undefined {
   const key = raw.trim()
   if (key === '') return undefined
@@ -636,9 +681,10 @@ interface ParsedCall {
 function unwrapCalls(
   parsed: readonly ParsedCall[],
   tools: Map<string, V5Tool>,
-): { real: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }>, searches: ParsedCall[], invalid: number, ignored: number } {
+): { real: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }>, searches: ParsedCall[], invalid: number, ignored: number, unresolved: string[] } {
   const realCalls: Array<{ index: number, id: string, type: 'function', function: { name: string, arguments: string } }> = []
   const searches: ParsedCall[] = []
+  const unresolved: string[] = []
   let invalid = 0
   let ignored = 0
   for (const c of parsed) {
@@ -648,11 +694,12 @@ function unwrapCalls(
       ignored += 1
       continue
     }
-    if (c.name === 'ToolSearch') {
+    const discoveryName = normalizeV5DiscoveryName(c.name)
+    if (discoveryName === 'ToolSearch') {
       searches.push(c)
       continue
     }
-    if (c.name === 'DeferExecuteTool') {
+    if (discoveryName === 'DeferExecuteTool') {
       const tn = String(c.args['toolName'] ?? c.args['tool_name'] ?? c.args['name'] ?? '').trim()
       if (isSyntheticToolSlot(tn)) {
         ignored += 1
@@ -663,8 +710,11 @@ function unwrapCalls(
         try { params = JSON.parse(params) as unknown } catch { invalid += 1; continue }
       }
       if (params === null || typeof params !== 'object' || Array.isArray(params)) { invalid += 1; continue }
-      const declared = resolveDeclared(tools, tn) ?? resolveDeclared(tools, tn.replace(/^client_/, ''))
-      if (declared === undefined || TOOL_DISCOVERY.has(declared.name)) continue
+      const declared = resolveV5Declared(tools, tn)
+      if (declared === undefined || TOOL_DISCOVERY.has(declared.name)) {
+        unresolved.push(tn || '(empty)')
+        continue
+      }
       const resolvedArgs = params !== null && typeof params === 'object' && !Array.isArray(params)
         ? params as Record<string, unknown>
         : {}
@@ -676,8 +726,11 @@ function unwrapCalls(
       })
       continue
     }
-    const declared = resolveDeclared(tools, c.name) ?? resolveDeclared(tools, c.name.replace(/^client_/, ''))
-    if (declared === undefined || TOOL_DISCOVERY.has(declared.name)) continue
+    const declared = resolveV5Declared(tools, c.name)
+    if (declared === undefined || TOOL_DISCOVERY.has(declared.name)) {
+      unresolved.push(c.name || '(empty)')
+      continue
+    }
     realCalls.push({
       index: realCalls.length,
       id: c.id || `call_${randomBytes(8).toString('hex')}`,
@@ -685,7 +738,7 @@ function unwrapCalls(
       function: { name: declared.name, arguments: JSON.stringify(c.args) },
     })
   }
-  return { real: realCalls, searches, invalid, ignored }
+  return { real: realCalls, searches, invalid, ignored, unresolved }
 }
 
 function classifyV5Failure(status: number, body: string): { status: number, kind: TraeUpstreamErrorKind } | undefined {
@@ -936,7 +989,7 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             }
             parsedCalls.push({ id: slot.id, name: slot.name, args })
           }
-          const { real, searches, invalid, ignored } = unwrapCalls(parsedCalls, context.tools)
+          const { real, searches, invalid, ignored, unresolved } = unwrapCalls(parsedCalls, context.tools)
 
           if (incompleteCalls > 0 || invalid > 0) {
             emitError('Trae v5 returned an incomplete tool call; it was not executed', 'V5_INCOMPLETE_TOOL_CALL')
@@ -945,7 +998,14 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             return
           }
           if (finishReason === 'tool_calls' && parsedCalls.length - ignored > 0 && real.length === 0 && searches.length === 0) {
-            emitError('Trae v5 called a tool this client did not declare', 'V5_UNDECLARED_TOOL')
+            const unknownNames = [...new Set(unresolved)]
+            context.log?.('v5 undeclared tool call', {
+              unknownNames,
+              parsedNames: parsedCalls.map(call => call.name),
+              declaredTools: [...context.tools.keys()],
+              ignored,
+            })
+            emitError(`Trae v5 called a tool this client did not declare${unknownNames.length > 0 ? `: ${unknownNames.join(', ')}` : ''}`, 'V5_UNDECLARED_TOOL')
             closed = true
             controller.close()
             return
@@ -980,7 +1040,7 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             // executing them.
             const results = parsedCalls.map(c => {
               const callId = c.id || `call_${randomBytes(8).toString('hex')}`
-              if (c.name === 'ToolSearch') {
+              if (normalizeV5DiscoveryName(c.name) === 'ToolSearch') {
                 const a = c.args
                 const names = Array.isArray(a['tool_names']) ? a['tool_names']
                   : Array.isArray(a['names']) ? a['names']
