@@ -16,6 +16,18 @@
 
 **测试。** `tests/oauth.spec.ts` 13 条：PKCE、授权 URL 全字段、回调解析降级、真 loopback 往返、`ExchangeToken` 请求体与 PEM、`GetUserInfo` 请求头断言、平铺应答形状、失败 / 无码 / 跨面板 / 取消 / 未接线区域。`tests/card-styles.spec.tsx` 加一条共存用例：旧挂载点写在账号 section 的 `pool !== undefined ? null : ...` 分支里，带池时整块被吞掉，而当时全量测试仍然是绿的——`oauth.spec.ts` 测的是 Host 侧协议与状态机，样式守卫只查 class 有没有对应规则，两者都看不见「渲染条件把整块吞了」。
 
+### Fixes
+
+#### 浏览器登录区块上方多出一块白色长方形
+
+**症状。** 浅色主题下，「用浏览器登录」按钮上方凭空多出一条白底矩形，比相邻卡片更亮，横向铺满整个面板宽度。
+
+**定位。** `src/client/OAuthSignIn.tsx` 的 `section.dsm-trae-oauth` 挂在账号 section **之外**（见 `src/client/TraeAccountPanel.tsx` 的挂载注释），是 `.dsm-trae-panel` 的直接子节点；相邻的 `.dsm-trae-transfer` 则嵌在 `.dsm-trae-accounts` 卡片里。而 `.dsm-trae-oauth` 只写了一条 `border-top`、没有 `background` —— 那 10px `padding-top` 与 12px `margin-top` 露出的是父级原始表面。浅色主题下父级是纯白、相邻卡片是浅灰，这点亮度差就把露出的面积读成一个「白色长方形」。
+
+**做法。** 不再用分隔线，改成与 `.dsm-trae-accounts` / `.dsm-trae-pool-card` 一致的外壳：`border:1px solid var(--dsw-alias-border-l2)` + `border-radius:14px` + `background:var(--dsw-alias-bg-layer-2)`，`padding` 写全 `12px 14px`。同时给 `.dsm-btn` 补 `background:transparent`：它原本只声明 `border:1px solid transparent`，没命中 `.dsm-btn-primary` / `.dsm-btn-outline` 变体时会落到浏览器默认按钮底色，浅色主题下同样是白块。
+
+**踩到的陷阱。** 这段注释位于 `src/client/styles.ts` 的 CSS 模板字面量内部，第一版在注释里用反引号包了类名，直接把字符串提前闭合，`styles.ts` 变成非法 TS，`tests/card-styles.spec.tsx` 当场报 `PARSE_ERROR`。注释里不留反引号；该文件已有截断守卫。
+
 ## 4.20.9 (2027-01-01)
 
 ### Fixes
