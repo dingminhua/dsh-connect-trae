@@ -182,6 +182,149 @@ describe('per-turn Trae credit settlement — end to end from v5 SSE to kernel u
     expect(usage).toBe(0.04)
   })
 
+  it('matches the billing record across v5 ToolSearch continuation rounds, where billing sums every round', async () => {
+    const round1Input = 1000
+    const round1Output = 20
+    const round2Input = 1150
+    const round2Output = 30
+    let v5Calls = 0
+    const billingBodies: Record<string, unknown>[] = []
+    const fetchImpl = (async (url: unknown, init?: RequestInit) => {
+      const target = String(url)
+      if (target.includes('/api/agent/v5/generate')) {
+        v5Calls += 1
+        const frames = v5Calls === 1
+          ? [
+              v5Frame('context_config', { context_id: 'ctx_demo_round_1' }),
+              v5Frame('history', {
+                history: {
+                  history_id: 'hist_demo_1',
+                  session_id: BILLING_SESSION_ID,
+                  conversation_id: 'conv_demo_1',
+                  agent_run_id: 'arun_demo_1',
+                },
+              }),
+              v5Frame('tool_call_delta', { tool_call_id: 'ts_demo_1', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' }),
+              v5Frame('token_usage', { prompt_tokens: round1Input, completion_tokens: round1Output, total_tokens: round1Input + round1Output }),
+              v5Frame('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+            ]
+          : [
+              v5Frame('output_text_delta', { delta: 'done' }),
+              v5Frame('token_usage', { prompt_tokens: round2Input, completion_tokens: round2Output, total_tokens: round2Input + round2Output }),
+              v5Frame('request_completion', { status: 'completed', finish_reason: 'stop' }),
+            ]
+        return new Response(frames.join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }
+      if (target.endsWith('/api/v1/commercial/get_session_usage')) {
+        billingBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        const payload = billingPayload({
+          extra_info: {
+            input_token: round1Input + round2Input,
+            output_token: round1Output + round2Output,
+            cache_read_token: 0,
+            cache_write_token: 0,
+          },
+        })
+        return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('unexpected url', { status: 500 })
+    }) as typeof fetch
+
+    const result = await runTraeAgentV5Chat({
+      options: { credential: async () => credential, identity: async () => identity, route: 'solo', fetchImpl } as never,
+      fetchImpl,
+    }, JSON.stringify({
+      model: MODEL_ID,
+      messages: [{ role: 'user', content: 'Use bash' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (!result?.ok) return
+    const text = await result.response.text()
+    const usageLine = text.split('\n').find(l => l.startsWith('data:') && l.includes('"prompt_tokens"'))
+    expect(usageLine).toBeDefined()
+    const usage = JSON.parse(usageLine!.slice(5)) as Record<string, unknown>
+    expect(v5Calls).toBe(2)
+    expect(billingBodies.length).toBeGreaterThanOrEqual(1)
+    expect(billingBodies[0]).toEqual({ session_id: BILLING_SESSION_ID })
+    // Display counters keep their aggregated shape (max input, summed completion),
+    // while the settlement lookup matched the billing record's summed counters.
+    expect(usage['prompt_tokens']).toBe(round2Input)
+    expect(usage['completion_tokens']).toBe(round1Output + round2Output)
+    expect(usage['credits']).toBe(0.0388)
+  })
+
+  it('restarts the billing token totals when a 4026 budget retry discards an earlier attempt', async () => {
+    let v5Calls = 0
+    const fetchImpl = (async (url: unknown, _init?: RequestInit) => {
+      const target = String(url)
+      if (target.includes('/api/agent/v5/generate')) {
+        v5Calls += 1
+        const frames = v5Calls === 1
+          ? [
+              v5Frame('context_config', { context_id: 'ctx_demo_old' }),
+              v5Frame('history', {
+                history: {
+                  history_id: 'hist_demo_old',
+                  session_id: BILLING_SESSION_ID,
+                  conversation_id: 'conv_demo_old',
+                  agent_run_id: 'arun_demo_old',
+                },
+              }),
+              v5Frame('token_usage', { prompt_tokens: 100, completion_tokens: 5 }),
+              v5Frame('error', { code: 4026, message: 'context budget exceeded' }),
+            ]
+          : v5Calls === 2
+            ? [
+                v5Frame('context_config', { context_id: 'ctx_demo_new' }),
+                v5Frame('history', {
+                  history: {
+                    history_id: 'hist_demo_new',
+                    session_id: BILLING_SESSION_ID,
+                    conversation_id: 'conv_demo_new',
+                    agent_run_id: 'arun_demo_new',
+                  },
+                }),
+                v5Frame('tool_call_delta', { tool_call_id: 'ts_demo_new', tool_name: 'ToolSearch', arguments_delta: '{"tool_names":["bash"]}' }),
+                v5Frame('token_usage', { prompt_tokens: 200, completion_tokens: 1 }),
+                v5Frame('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+              ]
+            : [
+                v5Frame('output_text_delta', { delta: 'recovered' }),
+                v5Frame('token_usage', { prompt_tokens: 220, completion_tokens: 2 }),
+                v5Frame('request_completion', { status: 'completed', finish_reason: 'stop' }),
+              ]
+        return new Response(frames.join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }
+      if (target.endsWith('/api/v1/commercial/get_session_usage')) {
+        const payload = billingPayload({
+          extra_info: { input_token: 420, output_token: 3, cache_read_token: 0, cache_write_token: 0 },
+        })
+        return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('unexpected url', { status: 500 })
+    }) as typeof fetch
+
+    const result = await runTraeAgentV5Chat({
+      options: { credential: async () => credential, identity: async () => identity, route: 'solo', fetchImpl } as never,
+      fetchImpl,
+    }, JSON.stringify({
+      model: MODEL_ID,
+      messages: [{ role: 'user', content: 'Hello' }],
+      tools: [{ type: 'function', function: { name: 'bash', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (!result?.ok) return
+    const text = await result.response.text()
+    const usageLine = text.split('\n').find(l => l.startsWith('data:') && l.includes('"prompt_tokens"'))
+    expect(usageLine).toBeDefined()
+    const usage = JSON.parse(usageLine!.slice(5)) as Record<string, unknown>
+    expect(v5Calls).toBe(3)
+    expect(usage['prompt_tokens']).toBe(220)
+    expect(usage['completion_tokens']).toBe(3)
+    expect(usage['credits']).toBe(0.0388)
+  })
+
   it('never attributes a billing record belonging to another session or different token counts', async () => {
     for (const bad of [
       billingPayload({ session_id: 'another-session' }),

@@ -832,6 +832,14 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
         let historyAgentRunId = ''
         let billingSessionId = ''
         let aggUsage: Record<string, unknown> | undefined
+        // Billing sums the token counters of EVERY HTTP round of one chat call
+        // (e.g. a ToolSearch discovery round followed by the continuation),
+        // while the displayed aggregate keeps the max prompt count and the
+        // summed completion count. Passing the display aggregate to the strict
+        // billing match therefore fails after any continuation round and drops
+        // the whole request's charge; these counters mirror what billing adds up.
+        let billingInputTokens = 0
+        let billingOutputTokens = 0
         const addUsage = (u: Record<string, unknown>): void => {
           const source = asRecord(u['usage']) ?? u
           const target = aggUsage ?? {}
@@ -850,6 +858,8 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
           const prompt = Math.max(Number(target['prompt_tokens'] ?? 0) || 0, Number(source['prompt_tokens'] ?? source['input_tokens'] ?? 0) || 0)
           const completion = (Number(target['completion_tokens'] ?? 0) || 0) + (Number(source['completion_tokens'] ?? source['output_tokens'] ?? 0) || 0)
           const reasoning = (Number(target['reasoning_tokens'] ?? 0) || 0) + (Number(source['reasoning_tokens'] ?? 0) || 0)
+          billingInputTokens += Number(source['prompt_tokens'] ?? source['input_tokens'] ?? 0) || 0
+          billingOutputTokens += Number(source['completion_tokens'] ?? source['output_tokens'] ?? 0) || 0
           target['prompt_tokens'] = prompt
           target['completion_tokens'] = completion
           if (reasoning > 0) target['reasoning_tokens'] = reasoning
@@ -988,6 +998,8 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
                 historyAgentRunId = ''
                 billingSessionId = ''
                 aggUsage = undefined
+                billingInputTokens = 0
+                billingOutputTokens = 0
                 round = -1 // restart outer loop without consuming a discovery round
                 continue
               }
@@ -1168,8 +1180,8 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
                 Accept: 'application/json',
               },
               sessionId: sid,
-              inputTokens: Number(currentUsage['prompt_tokens'] ?? 0) || 0,
-              outputTokens: Number(currentUsage['completion_tokens'] ?? 0) || 0,
+              inputTokens: billingInputTokens,
+              outputTokens: billingOutputTokens,
               signal: context.signal,
             })
             if (charge !== undefined) aggUsage = { ...currentUsage, credits: charge }

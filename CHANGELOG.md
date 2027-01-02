@@ -26,7 +26,7 @@
 **根因（宿主 `0.4.0-rc.2` 实机与会话落盘取证）。** `conversation.chat.assistant-actions` 是 `list` 槽位，宿主在每轮 `turn/end` 投影出 `turn-tail` 后调用一次 `renderSlot('conversation.chat.assistant-actions', { messageId: closing.finalNode.messageId })`，各注册项经 `display: contents` 锚点并排平铺在 `MessageIconActions` 的 flex 行里。两边各自只读自己 adapter 写入的 `usage` 键（本插件 `traeCredits`、兄弟插件 `workbuddyCredits`）时，各自渲染互不争格。实测「同轮用了两个渠道却只显示一个渠道积分」来自两处：
 
 1. **扁平 `assistant` 节点字段位置读错（前端组件 bug）。** 宿主扁平 `AssistantMessageNode`（`dsh-client-ui-conversation` `src/client/contract/records.ts`）把 `messageId` / `turn` / `usage` / `interrupted` 放在节点根上、没有 `data` 字段，而本插件 `assistantOf` 对 `kind === 'assistant'` 只读 `data['turn']` 与 `data['usage']`，导致 `turn` 为 `undefined`、所有扁平节点被整批跳过——即便 `traeCredits` 明明在节点上，Trae 积分也完全不渲染，只剩兄弟插件的读数。
-2. **该轮部分 Trae step 的 `usage.traeCredits` 缺失（运行现场）。** 本机 CN 主链路优先走 `agent-v5`（`src/solo.ts`），其上游 `token_usage` 不带积分，需要 `get_session_usage` 按 `history.session_id` 结算。已提交的 `27b31fe` 修复了 `session_id` 来源，但实机会话日志里混用轮次的 `agent-v5` 步骤仍无 `traeCredits` 时，汇总只能是「未知」而不显示。排查同时确认：只要步骤带上 `traeCredits`，本组件与该座位上的其它渠道读数即可同时各自渲染。
+2. **该轮部分 Trae step 的 `usage.traeCredits` 缺失（运行现场）。** 本机 CN 主链路优先走 `agent-v5`（`src/solo.ts`），其上游 `token_usage` 不带积分，需要 `get_session_usage` 按 `history.session_id` 结算。已提交的 `27b31fe` 修复了 `session_id` 来源，但实机会话日志里混用轮次的 `agent-v5` 步骤仍无 `traeCredits` 时，汇总只能是「未知」而不显示；根因是带工具时的多轮续轮结算口径不一致，见下一节，已在本分支一并修复。
 
 **修法。**
 - `assistantOf` 统一按「节点根字段优先、`data` 回退」读取扁平 `assistant` 与包裹形态，并检查根上 `status` / `interrupted`；`assistant-step` 的 `turn` 增加 `final.turn` 回退。
@@ -35,6 +35,18 @@
 - 不读其它插件的注册或组件，仍只在原槽位保留单条注册（`id: dsh-connect-trae-turn-credits`、`order: 36`）。
 
 **测试。** 新增 `tests/multi-channel-turn-credits.spec.tsx`（修复前 3 条失败、修复后全过）：扁平 `AssistantMessageNode` 根字段读取、`assistant-step` 跨渠道累加且只算 `traeCredits`、closing `messageId` 属于另一渠道时同样渲染、跨轮切 provider 各自只显示本轮、包裹节点与 `final.turn` 回退、无积分键的中断步骤转「本轮已报」。
+
+#### agent-v5 多轮续轮时按账单的累计 token 口径结算积分
+
+**现象。** 同一轮里用 Trae 模型（如 `deepseek-v4.1-flash`）跑了一步，回复下方没有 Trae 读数，只剩兄弟渠道的 WorkBuddy 读数。会话落盘显示该 step 的 `usage` 只有 `inputTokens` / `outputTokens` / `totalTokens`，没有 `traeCredits`；前端在无积分键时按既有规则不渲染。
+
+**定位。** `src/agent-v5.ts` 的 `addUsage` 把展示用 `prompt_tokens` 按各轮**最大值**聚合（`Math.max`），`completion_tokens` 按各轮**累加**；而 `settleCreditsOnUsage` 直接把展示聚合值当作 `inputTokens` / `outputTokens` 去调 `settleSessionCredits`。`parseSessionUsageCredits`（`src/session-credits.ts:93`）要求账单 `extra_info.input_token` 与 `output_token` 和传入值严格相等。
+
+**原因。** 只要一次聊天携带客户端工具（DSH 一轮通常有上百个），v5 会走 `ToolSearch` → `DeferExecuteTool` 的内部发现续轮：同一 `session_id` 下每个 HTTP 轮各发一条 `token_usage`，`get_session_usage` 返回的 `extra_info.input_token` / `output_token` 是**各轮之和**。真实探针中两轮工具请求的 `input_token` 恰等于两轮 `prompt_tokens` 之和、`output_token` 恰等于两轮 `completion_tokens` 之和；展示聚合的 `prompt_tokens` 只是最后一轮的最大值，于是严格相等校验必然失败，重试 4 次后仍为 `undefined`，`credits` 不写入，前端自然没有可渲染的 Trae 积分。不带工具的请求只有一轮，所以单轮探测始终正常。
+
+**修法。** `src/agent-v5.ts` 新增独立的账单累计量 `billingInputTokens` / `billingOutputTokens`，在 `addUsage` 里逐轮累加每条 `token_usage` 的 `prompt_tokens` / `completion_tokens`（兼容 `input_tokens` / `output_tokens` 别名），只用于 `settleSessionCredits` 的匹配；展示用的 `prompt_tokens`（max）与 `completion_tokens`（sum）保持原样。4026 预算重试丢弃旧流时同步清零这两个累计量，避免把失败尝试的用量算进新会话的账单匹配。严格相等校验不变——仍按 `session_id` 与完整累计 token 精确归属。
+
+**测试。** `tests/turn-credits-settlement.spec.ts` 新增两条：两轮 ToolSearch 续轮（1000/20、1150/30，账单 2150/50）修复前 `credits` 为 `undefined`、修复后为 `0.0388` 且展示 token 仍是 `1150 / 50`；4026 预算重试后仅按重试后的两轮（200/1、220/2，账单 420/3）结算，不带入被丢弃轮的 100/5。
 
 #### 浏览器授权登录：不依赖本机 Trae 桌面端已登录，直接在浏览器里加账号
 
