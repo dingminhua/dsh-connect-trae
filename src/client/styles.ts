@@ -472,6 +472,9 @@ export const TRAE_CARD_CSS = `
 .dsm-trae-transfer-flat .dsm-trae-transfer-actions{flex-wrap:nowrap}
 .dsm-trae-transfer-actions{display:flex;flex-wrap:wrap;gap:8px}
 .dsm-trae-transfer-file{display:none}
+/* 一行浅色说明。导入/导出的对话框与浏览器登录都用它，所以它属于卡片级的
+   通用文案样式，而不是某个子块私有的。 */
+.dsm-trae-hint{margin:4px 0 0;color:var(--dsw-alias-label-tertiary,#999);font-size:11px;line-height:16px}
 .dsm-trae-transfer-status{margin:6px 0 0;font-size:11px;line-height:16px}
 .dsm-trae-transfer-ok{color:var(--dsw-alias-state-success-primary,#16a34a)}
 .dsm-trae-transfer-error{color:var(--dsw-alias-state-error-primary,#dc2626)}
@@ -491,6 +494,11 @@ export const TRAE_CARD_CSS = `
   color:var(--dsw-alias-brand-primary,#2563eb);font-size:11px;line-height:16px;
 }
 .dsm-trae-models-hint{margin:4px 0 0;color:var(--dsw-alias-label-tertiary,#999);font-size:11px;line-height:16px}
+/* Browser sign-in. Same visual weight as the transfer block beside it: both are
+   "get an account in here" controls, and neither should read as a primary
+   action next to the balance table. */
+.dsm-trae-oauth{margin-top:12px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2))}
+.dsm-trae-oauth .dsm-trae-transfer-actions{flex-wrap:wrap}
 /* Bulk context-budget row (issue #42): under the model list, above the
    capability note. Wraps on narrow cards; keeps the two buttons visually a
    pair and distinct from the save footer below. */

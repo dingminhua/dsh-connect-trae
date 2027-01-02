@@ -34,6 +34,7 @@ import {
   TRAE_CHECKIN_PATH,
   TRAE_MODELS_REFRESH_PATH,
   TRAE_MODELS_TEST_PATH,
+  TRAE_OAUTH_PATH,
   TRAE_POOL_ACTION_PARAM,
   TRAE_POOL_ACCOUNT_PARAM,
   TRAE_POOL_PATH,
@@ -41,10 +42,13 @@ import {
   TRAE_TRANSFER_PATH,
   TRAE_USAGE_PATH,
   fastDetailOf,
+  oauthActionOf,
+  oauthLoginIdOf,
   transferActionOf,
 } from './status-paths.ts'
 import { mergeTransferRecords, parseTransferFile, previewTransferFile, traeTransferRecordOf } from './transfer.ts'
 import type { TraeTransferRecord } from './transfer.ts'
+import type { TraeOAuthDeps } from './oauth.ts'
 import type { TraePoolPreferences, TraeWebAccount, TraeWebAccountCredit, TraeWebAccountState, TraeWebCheckin, TraeWebCreditAlternative, TraeWebCreditExpiry, TraeWebCredits, TraeWebExpiringCredits, TraeWebPool, TraeWebPoolAccount, TraeWebPoolOutcome, TraeWebUsage, TraeWebPayStatus, TraePoolCheckinRowView, TraePoolTestRowView } from './status-paths.ts'
 import type { TraeCheckinClaim, TraeCheckinStatus } from './usage.ts'
 import { PLUGIN_VERSION } from './version.ts'
@@ -155,6 +159,15 @@ export interface TraeUsageRouteOptions {
    * complete usage answer with no `pool` field.
    */
   pool?: TraePoolDeps
+  /**
+   * Browser sign-in (OAuth): add an account by authorising in the user's own
+   * browser, without the Trae desktop app being signed in first.
+   *
+   * Optional on purpose, like {@link pool}: a harness without it (a test host,
+   * a panel stack that failed to build) must still serve a complete usage
+   * answer, and the card then simply does not offer the button.
+   */
+  oauth?: TraeOAuthDeps
 }
 
 /**
@@ -1457,6 +1470,46 @@ export function registerTraeUsageRoute(ctx: Context, deps: TraeUsageRouteOptions
         }
       },
     })
+    /**
+     * Browser sign-in: `?action=start` opens a one-off loopback server and
+     * answers the URL to open; `?action=poll` reports whether the browser has
+     * come back yet.
+     *
+     * Two steps rather than one long request, for the reason the sibling
+     * workbuddy plugin documents: a browser authorisation takes minutes (SMS
+     * code, phone confirmation), and one blocking request would leave the card
+     * with nothing to show and nothing to give up on.
+     *
+     * The credentials NEVER come back through this route: the loopback server
+     * writes them into the store directly, and the poll answer carries the
+     * account name and id only — the same rule the transfer route follows.
+     */
+    const disposeOAuth = ctx.webServer.register({
+      kind: 'exact',
+      path: TRAE_OAUTH_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (!loopbackOrigin(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.oauth === undefined) return json(res, 503, { error: 'sign-in unavailable' })
+        const panel = requestRegion(req, res)
+        if (panel === undefined) return
+        const action = oauthActionOf(req.url ?? '')
+        if (action === undefined) return json(res, 400, { error: 'unknown sign-in action' })
+        try {
+          if (action === 'start') {
+            // POST: starting a sign-in opens a listening socket.
+            if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+            return json(res, 200, await deps.oauth.start(panel))
+          }
+          // GET: a poll reads the session and changes nothing.
+          if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+          const loginId = oauthLoginIdOf(req.url ?? '')
+          if (loginId === '') return json(res, 400, { error: 'missing loginId' })
+          return json(res, 200, await deps.oauth.poll(panel, loginId))
+        } catch (error: unknown) {
+          failJson(res, error)
+        }
+      },
+    })
     const disposeRefresh = ctx.webServer.register({
       kind: 'exact',
       path: TRAE_MODELS_REFRESH_PATH,      handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1795,6 +1848,7 @@ export function registerTraeUsageRoute(ctx: Context, deps: TraeUsageRouteOptions
       disposeCheckin()
       disposeRefresh()
       disposeTransfer()
+      disposeOAuth()
       disposeModelsTest()
       disposeAccounts()
       disposeAccountCredits()

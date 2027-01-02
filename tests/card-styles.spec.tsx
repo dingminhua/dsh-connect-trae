@@ -393,3 +393,40 @@ describe('the busy veil renders while a save is in flight', () => {
     await waitFor(() => expect(document.querySelector('.dsm-trae-veil')).toBeNull())
   })
 })
+
+/**
+ * 浏览器登录区块必须与账号池并存。
+ *
+ * WHY THIS FILE: 这块曾经写在 `{pool !== undefined ? null : <section
+ * className="dsm-trae-accounts">}` **里面**。已登录、且这个区域带账号池时，
+ * 整个 section 返回 null，登录按钮跟着一起消失 —— 而当时全量测试仍然是绿的：
+ * `oauth.spec.ts` 测的是 Host 侧协议与状态机，本文件的样式守卫只查 class 是否
+ * 有规则，两者都看不见「渲染条件把整块吞了」。所以这条用例断言的不是文案，
+ * 而是两个分支同时为真时的共存关系。
+ */
+describe('the browser sign-in block survives the account-pool branch', () => {
+  /** 一份最小但合法的池文档：只要 `pool !== undefined` 成立即可。 */
+  const POOL = {
+    enabled: true,
+    checkinSupported: true,
+    targetModelSource: 'none',
+    probeInputTokens: 0,
+    accounts: [],
+  }
+
+  it('renders the sign-in block even though the pool hides the account table', async () => {
+    vi.stubGlobal('fetch', async (input: string | URL | Request) =>
+      new Response(JSON.stringify({ ...usageDocument(), pool: POOL }), { status: 200 }))
+    render(<TraeUsageCard t={t} settingsScope={scope() as never} />)
+    fireEvent.click(screen.getByRole('button', { name: /row\.title/ }))
+
+    // 池真的渲染了：这正是旧挂载点被跳过的那个分支。
+    await waitFor(() => expect(document.querySelector('.dsm-trae-pool')).not.toBeNull())
+    // 账号表（旧挂载点的宿主 section）确实不渲染……
+    expect(document.querySelector('.dsm-trae-accounts')).toBeNull()
+    // ……登录区块却必须在，而且带自己的标题与按钮。
+    expect(document.querySelector('.dsm-trae-oauth')).not.toBeNull()
+    expect(screen.getByText('row.oauthTitle')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'row.oauthStart' })).toBeTruthy()
+  })
+})
