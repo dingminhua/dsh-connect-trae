@@ -28,6 +28,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { TraeUsageCard } from './TraeUsageCard.tsx'
 import { ComposerPointsGate } from './ComposerPointsGate.tsx'
 import type { ComposerPointsGateProps } from './ComposerPointsGate.tsx'
+import { TraeTurnCredits } from './TurnCredits.tsx'
 import { TRAE_SETTINGS_ID, openPluginSettingsPage } from './settings-route.ts'
 import { MODEL_LABEL_PRIORITY, TRAE_MODEL_LABEL_PROVIDERS, TraeModelLabel } from './TraeModelLabel.tsx'
 import type { ModelLabelProps } from './TraeModelLabel.tsx'
@@ -503,6 +504,46 @@ export function apply(ctx: ClientContext): void {
     // (the shell's own statistics register at 0), so the shipped figures stay
     // leftmost and the readout reads as an addition rather than a replacement.
     registerPointsSlot('conversation.composer.dock', 'dsh-connect-trae-stats-points', 10, 'stats')
+
+    /**
+     * The per-Turn credit reading under one finalized assistant message.
+     *
+     * SAME SEAT AS THE SIBLING `dsh-connect-workbuddy` READOUT, because the Chat
+     * view offers exactly one place for "what did this reply cost":
+     * `conversation.chat.assistant-actions`, a session-scoped LIST whose owner
+     * props are `{ messageId }` (`dsh-client-ui-chat` contract, `slots.ts:523`).
+     * A list seat keys by `id`, so the two plugins coexist rather than contest
+     * the cell — and they cannot draw each other's number even if they sit side
+     * by side, since this component only reads `usage.traeCredits`, a key no
+     * other adapter writes.
+     *
+     * `order: 36` sits immediately after the sibling's `order: 35`, so an
+     * install carrying both shows the two readings together instead of letting
+     * every other contributor in the seat come between them.
+     *
+     * `useChat` is part of the SESSION standard kit (`SessionStandardProps`,
+     * `dsh-client-ui-chat` `slots.ts:414`), not of `inject`, so it arrives as a
+     * prop; an older host that declares this seat without providing the reader
+     * leaves the component rendering nothing (see `./TurnCredits.tsx`).
+     */
+    registerSlotEntry(
+      ctx,
+      'conversation.chat.assistant-actions#dsh-connect-trae-turn-credits',
+      'conversation.chat.assistant-actions',
+      () => (ctx.slots as unknown as {
+        register(
+          options: { name: string; id: string; order: number; locale: string; inject: () => { t: typeof t } },
+          component: unknown,
+        ): () => void
+      }).register({
+        name: 'conversation.chat.assistant-actions',
+        id: 'dsh-connect-trae-turn-credits',
+        order: 36,
+        locale: namespace,
+        inject: () => ({ t }),
+      }, TraeTurnCredits),
+      'turn credits slot',
+    )
 
     /**
      * The upstream's activity badge in the HOST's model picker (ported from the
