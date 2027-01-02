@@ -86,7 +86,7 @@ const TRAE_ERROR_HINTS: Readonly<Record<number, string>> = {
   4017: 'Trae temporarily restricted this account through risk control',
   1005: 'Trae requires a paid plan for this model; the current account\'s plan does not cover it',
   2001: 'Trae has not published its function config for this route (an upstream condition, not a local credential or config problem)',
-  4001: 'Trae does not serve this model under the SOLO function the request used (config_name rejected)',
+   4001: 'Trae does not serve this model under the SOLO function the request used (config_name rejected); refresh the model catalog in case the upstream model id changed',
   4008: 'Trae reports the account\'s SOLO quota is exhausted for this request',
   4011: 'Trae throttled the SOLO channel for this account (a rate limit, not the credit balance)',
   4023: 'Trae does not recognise this model name on the SOLO route that was asked',
@@ -148,8 +148,8 @@ export function describeTraeFailure(failure: TraeFailure): string {
 /** Failures DSH should retry after the plugin's own bounded retry is exhausted. */
 function isRetryableServerFailure(failure: TraeFailure): boolean {
   if (typeof failure.extra !== 'object' || failure.extra === null) return false
-  const extra = failure.extra as { agentV3Incomplete?: unknown; v5Stall?: unknown; v5StreamError?: unknown; v5ContinuationKind?: unknown; transportError?: unknown }
-  return extra.agentV3Incomplete === true || extra.v5Stall === true || extra.v5StreamError === true || extra.v5ContinuationKind === 'server' || extra.transportError === true
+  const extra = failure.extra as { agentV3Incomplete?: unknown; v5Stall?: unknown; v5EmptyToolCalls?: unknown; v5StreamError?: unknown; v5ContinuationKind?: unknown; transportError?: unknown }
+  return extra.agentV3Incomplete === true || extra.v5Stall === true || extra.v5EmptyToolCalls === true || extra.v5StreamError === true || extra.v5ContinuationKind === 'server' || extra.transportError === true
 }
 
 /**

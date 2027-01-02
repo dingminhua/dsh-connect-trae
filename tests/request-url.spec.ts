@@ -66,6 +66,7 @@ describe('every client fetch of a plugin route goes through resolveRequestUrl', 
   const CLIENT_MODULES = [
     'AccountPool.tsx',
     'AccountTransfer.tsx',
+    'OAuthSignIn.tsx',
     'ComposerPoints.tsx',
     'TraeModelLabel.tsx',
     'TraeUsageCard.tsx',

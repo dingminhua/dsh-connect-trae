@@ -400,6 +400,12 @@ describe('describeTraeFailure: readable in-stream failure text (issue #19)', () 
       .toContain('does not recognise this model name')
   })
 
+  it('tells the user to refresh the model catalog on a 4001 config_name rejection', () => {
+    const message = describeTraeFailure({ code: 4001, message: 'invalid request' })
+    expect(message).toContain('refresh the model catalog')
+    expect(message).toContain('Trae code 4001')
+  })
+
   it('reads 2001 as an upstream-side missing function config, not a local fault (issue #39)', () => {
     // The real upstream text from issue #39: the CN roster came back EMPTY
     // (config_info_list: []) and every call failed this way, yet credentials and
@@ -446,6 +452,7 @@ describe('describeTraeFailure: readable in-stream failure text (issue #19)', () 
   it.each([
     { agentV3Incomplete: true },
     { v5Stall: true },
+    { v5EmptyToolCalls: true },
     { v5StreamError: true },
     { transportError: true },
   ])('prefixes server-side in-stream failures with 502 for DSH retry classification', extra => {

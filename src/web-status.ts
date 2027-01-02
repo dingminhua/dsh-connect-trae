@@ -1500,6 +1500,14 @@ export function registerTraeUsageRoute(ctx: Context, deps: TraeUsageRouteOptions
             if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
             return json(res, 200, await deps.oauth.start(panel))
           }
+          if (action === 'cancel') {
+            if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+            const loginId = oauthLoginIdOf(req.url ?? '')
+            if (loginId === '') return json(res, 400, { error: 'missing loginId' })
+            if (deps.oauth.cancel === undefined) return json(res, 503, { error: 'sign-in cancellation unavailable' })
+            await deps.oauth.cancel(panel, loginId)
+            return json(res, 200, { state: 'cancelled' })
+          }
           // GET: a poll reads the session and changes nothing.
           if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
           const loginId = oauthLoginIdOf(req.url ?? '')

@@ -178,6 +178,8 @@ export const en = {
   'row.oauthSessionLost': 'this sign-in session is gone; start a new one',
   'row.oauthBlocked': 'The browser window did not open?',
   'row.oauthOpenManually': 'Open the authorisation page',
+  'row.oauthRemoteUnsupported': 'Browser sign-in is available only when DSH is open on the host machine. On a remote Web connection, sign in through the Trae desktop app or CLI instead.',
+  'row.oauthRegionUnsupported': 'Browser sign-in is currently available only for CN accounts. International accounts must use the Trae desktop app or CLI.',
   'row.accountsRescan': 'Detect accounts again',
   'row.accountsScanning': 'Detecting…',
   // Issue #77: shown while NOTHING has been read yet. Deliberately not the
@@ -733,6 +735,8 @@ export const zh: Record<TraeSettingsKey, string> = {
   'row.oauthSessionLost': '这次登录会话已失效，请重新发起',
   'row.oauthBlocked': '浏览器窗口没打开？',
   'row.oauthOpenManually': '手动打开授权页',
+  'row.oauthRemoteUnsupported': '浏览器登录仅支持在 DSH 所在机器上打开本页面。远程 Web 连接请先通过 Trae 桌面端或 CLI 登录。',
+  'row.oauthRegionUnsupported': '浏览器登录目前仅支持 CN 账号；国际版账号请通过 Trae 桌面端或 CLI 登录。',
   'row.accountsRescan': '重新检测账号',
   'row.accountsScanning': '正在检测…',
   'row.accountsLoading': '正在加载账号…',

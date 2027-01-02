@@ -540,8 +540,12 @@ function buildAgentV5BodyScaled(
     4_000,
     Math.round(Math.max(Math.ceil(V5_INPUT_TOKEN_BUDGET / 4), V5_INPUT_TOKEN_BUDGET - Math.ceil(toolChars * 0.35) - imageIds.length * 1_024 - 200) * scale),
   )
-  const basePrompt = fitPromptBudget(rawMessages, flattenForV5(rawMessages), budget)
-  const prompt = tools.size > 0 ? basePrompt + deferredToolRuleForV5(tools) : basePrompt
+  const toolRule = tools.size > 0 ? deferredToolRuleForV5(tools) : ''
+  // The rule is part of the prompt, not free metadata. Reserve its tokens
+  // before clipping; otherwise a 4026 retry at half budget ends just over the
+  // ceiling even though the clipped transcript alone fitted.
+  const basePrompt = fitPromptBudget(rawMessages, flattenForV5(rawMessages), Math.max(1, budget - estimateV5Tokens(toolRule)))
+  const prompt = basePrompt + toolRule
   // Budget clipping may remove an image marker from a long current-turn
   // message. Append only the image ids whose markers survived, preserving their
   // original numbers so the model never sees an orphan or mislabelled image.
@@ -1013,6 +1017,15 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             controller.close()
             return
           }
+          if (finishReason === 'input_sensitive_content') {
+            // Upstream input-side risk review, not a transport or tool failure.
+            // Give the user the recovery path instead of DSH's opaque
+            // "Provider finish_reason" error (issue #189).
+            emitError('Trae rejected the conversation input before generation (input_sensitive_content); fork the session and compact it, or start a new session with the current task summary', 'V5_INPUT_SENSITIVE_CONTENT')
+            closed = true
+            controller.close()
+            return
+          }
 
           const parsedCalls: ParsedCall[] = []
           let incompleteCalls = 0
@@ -1035,6 +1048,18 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
 
           if (incompleteCalls > 0 || invalid > 0) {
             emitError('Trae v5 returned an incomplete tool call; it was not executed', 'V5_INCOMPLETE_TOOL_CALL')
+            closed = true
+            controller.close()
+            return
+          }
+          if (finishReason === 'tool_calls' && parsedCalls.length === 0) {
+            // The gateway can acknowledge a deferred tool call in its history
+            // yet drop every tool_call_delta frame. Reporting a normal
+            // tool_calls completion makes DSH end the turn after the model's
+            // plan text, with nothing executed. Surface a retryable server
+            // failure instead (issue #187).
+            context.log?.('v5 tool_calls completion contained no tool call', { model: context.modelLabel })
+            emitError('Trae v5 reported tool_calls but returned no tool call; retry the turn', 'V5_EMPTY_TOOL_CALL', { extra: { v5EmptyToolCalls: true } })
             closed = true
             controller.close()
             return
@@ -1277,7 +1302,10 @@ export async function runTraeAgentV5Chat(
       }
     } else {
       const classified = classifyV5Failure(response.status, text)
-      if (classified === undefined) return undefined
+      if (classified === undefined) {
+        options.onChannelFallback?.('v5', `HTTP ${String(response.status)} ${text.slice(0, 256)}`.trim())
+        return undefined
+      }
       return { ok: false, status: classified.status, kind: classified.kind, message: text || `Trae v5 returned HTTP ${response.status}` }
     }
   }

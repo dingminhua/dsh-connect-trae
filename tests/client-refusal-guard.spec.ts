@@ -37,6 +37,7 @@ import { readFileSync } from 'node:fs'
 const CLIENT_MODULES = [
   'AccountPool.tsx',
   'AccountTransfer.tsx',
+  'OAuthSignIn.tsx',
   'ComposerPoints.tsx',
   'TraeModelLabel.tsx',
   'TraeUsageCard.tsx',

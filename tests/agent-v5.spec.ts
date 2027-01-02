@@ -13,9 +13,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildAgentV5Body,
   buildAgentV5Headers,
+  estimateV5Tokens,
   runTraeAgentV5Chat,
   sealAgentV5Body,
   unsealAgentV5BodyForTest,
+  V5_INPUT_TOKEN_BUDGET,
 } from '../src/agent-v5.ts'
 import type { TraeCredential } from '../src/auth.ts'
 import type { TraeIdentity } from '../src/identity.ts'
@@ -274,6 +276,43 @@ describe('runTraeAgentV5Chat', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1)
     const callUrl = String(vi.mocked(fetchImpl).mock.calls[0]?.[0])
     expect(callUrl).toBe('https://trae-api-cn.mchost.guru/api/agent/v5/generate')
+  })
+
+  it('reports a retryable error when tool_calls finishes without any tool call', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('output_text_delta', { delta: 'I will inspect the workspace first.' }),
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'tool_calls' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'deepseek-v4.1-flash-1214',
+      messages: [{ role: 'user', content: 'Inspect the workspace' }],
+      tools: [{ type: 'function', function: { name: 'run_code', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('V5_EMPTY_TOOL_CALL')
+    expect(text).toContain('"v5EmptyToolCalls":true')
+    expect(text).not.toContain('event: done')
+    expect(text).not.toContain('"finish_reason":"tool_calls"')
+  })
+
+  it('turns input_sensitive_content into an actionable long-conversation error', async () => {
+    const fetchImpl = vi.fn(async () => sse([
+      agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'input_sensitive_content' }),
+    ])) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'deepseek-v4.1-flash-1214',
+      messages: [{ role: 'user', content: 'Continue the long task' }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    const text = await readSsePayload(result.response)
+    expect(text).toContain('V5_INPUT_SENSITIVE_CONTENT')
+    expect(text).toContain('fork')
+    expect(text).toContain('compact')
+    expect(text).toContain('new session')
+    expect(text).not.toContain('event: done')
   })
 
   it('ignores internal sub-agent events until the parent run completes', async () => {
@@ -1120,6 +1159,36 @@ describe('runTraeAgentV5Chat', () => {
     expect(text).toContain('"response":"recovered"')
     expect(text).not.toContain('4026')
     expect(bodies).toHaveLength(2)
+  })
+
+  it('keeps the deferred tool rule inside the reduced 4026 retry budget', async () => {
+    const calls: Array<{ body: string; headers: Record<string, string> }> = []
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls.push({ body: String(init?.body ?? ''), headers: (init?.headers ?? {}) as Record<string, string> })
+      if (calls.length === 1) {
+        return new Response(`event: error\ndata: ${JSON.stringify({ code: 4026, message: 'no consumed history prefix available for compaction' })}\n\n`, {
+          status: 200, headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+      return sse([agentV3ishEvent('output_text_delta', { delta: 'recovered' }), agentV3ishEvent('request_completion', { status: 'completed', finish_reason: 'stop' })])
+    }) as unknown as typeof fetch
+    const result = await runTraeAgentV5Chat(clientWithFetch(fetchImpl), JSON.stringify({
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: 'x'.repeat(1_000_000) }],
+      tools: [{ type: 'function', function: { name: 'run_code', parameters: { type: 'object' } } }],
+    }))
+    expect(result?.ok).toBe(true)
+    if (result === undefined || !result.ok) return
+    await result.response.text()
+    expect(calls).toHaveLength(2)
+    const retried = JSON.parse(unsealAgentV5BodyForTest(
+      calls[1]!.body,
+      calls[1]!.headers['x-request-pin'] ?? '',
+      calls[1]!.headers['x-requested-at'] ?? '',
+    )) as Record<string, any>
+    const text = String(retried['input']['user_message']['messages'][0].text_content)
+    expect(text).toContain('[Tool use in this session]')
+    expect(estimateV5Tokens(text)).toBeLessThanOrEqual(Math.round(V5_INPUT_TOKEN_BUDGET / 2))
   })
 
   it('drops context, history and usage from a 4026-failed stream before retrying', async () => {

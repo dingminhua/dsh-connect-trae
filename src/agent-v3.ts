@@ -151,6 +151,8 @@ export interface AgentV3ClientOptions {
   identity(credential?: TraeCredential): Promise<TraeIdentity>
   route?: 'solo' | 'enterprise'
   log?: (message: string, detail?: unknown) => void
+  /** Record a channel-level refusal that is about to fall back to another transport. */
+  onChannelFallback?: (transport: string, detail: string) => void
 }
 
 /** The slice of TraeSoloUpstreamClient this transport needs. */
@@ -1573,7 +1575,10 @@ export async function runTraeAgentV3Chat(
     // request to the legacy SOLO transport in `TraeSoloUpstreamClient`, which
     // is the only remaining route this credential can use. A genuine 429/soft
     // rate remains a failure result (no replay).
-    if (response.status === 403 && classified.kind === 'soft_rate' && /4011|access_rejected/i.test(text)) return undefined
+    if (response.status === 403 && classified.kind === 'soft_rate' && /4011|access_rejected/i.test(text)) {
+      options.onChannelFallback?.('v3', `HTTP ${String(response.status)} ${text.slice(0, 256)}`.trim())
+      return undefined
+    }
     return {
       ok: false,
       status: classified.status,

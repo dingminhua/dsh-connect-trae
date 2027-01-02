@@ -55,6 +55,20 @@ export interface TraeUidFusionInfo {
   businessStatus?: number
 }
 
+/**
+ * A one-way identity for the desktop login session that was deleted.
+ *
+ * The tombstone must distinguish "the same app login is still sitting in
+ * storage.json" from "the user signed out and signed back in". Raw tokens never
+ * belong in this file, so the refresh token (or access token for older storage)
+ * is domain-separated and hashed. A rotated refresh token is the upstream's
+ * observable signal that a new session was created.
+ */
+function traeSessionFingerprint(credential: Pick<TraeCredential, 'accessToken' | 'refreshToken'>): string | undefined {
+  const token = credential.refreshToken ?? credential.accessToken
+  return token === '' ? undefined : createHash('sha256').update('trae-session\0').update(token).digest('hex')
+}
+
 export interface TraeRefreshOutcome {
   accessToken: string
   refreshToken?: string
@@ -754,9 +768,9 @@ export class TraeCredentialStore {
    * tombstones", never a failing store — losing the list only re-mirrors an
    * account, it never locks the user out.
    */
-  private async readTombstoneDocument(): Promise<{ ids: Set<string>; entries: Map<string, number>; version: number }> {
+  private async readTombstoneDocument(): Promise<{ ids: Set<string>; entries: Map<string, number>; sessionFingerprints: Map<string, string>; version: number }> {
     const text = await readFile(this.deletedPath(), 'utf8').catch(() => '')
-    if (text.trim() === '') return { ids: new Set(), entries: new Map(), version: 2 }
+    if (text.trim() === '') return { ids: new Set(), entries: new Map(), sessionFingerprints: new Map(), version: 3 }
     try {
       const parsed = JSON.parse(text) as unknown
       const record = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
@@ -768,20 +782,25 @@ export class TraeCredentialStore {
           ? record.ids
           : []
       const entries = new Map<string, number>()
+      const sessionFingerprints = new Map<string, string>()
       if (Array.isArray(record?.entries)) {
         for (const raw of record.entries) {
-          const item = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw as { id?: unknown; recordedAtMs?: unknown } : undefined
+          const item = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw as { id?: unknown; recordedAtMs?: unknown; sessionFingerprint?: unknown } : undefined
           if (typeof item?.id !== 'string' || !TRAE_ACCOUNT_ID_RE.test(item.id)) continue
           if (typeof item.recordedAtMs !== 'number' || !Number.isFinite(item.recordedAtMs)) continue
           entries.set(item.id, item.recordedAtMs)
+          if (typeof item.sessionFingerprint === 'string' && /^[a-f0-9]{64}$/.test(item.sessionFingerprint)) {
+            sessionFingerprints.set(item.id, item.sessionFingerprint)
+          }
         }
       }
       return {
         ids: new Set(ids.filter((id): id is string => typeof id === 'string' && TRAE_ACCOUNT_ID_RE.test(id))),
         entries,
+        sessionFingerprints,
         version: typeof record?.version === 'number' ? record.version : 1,
       }
-    } catch { return { ids: new Set(), entries: new Map(), version: 2 } }
+    } catch { return { ids: new Set(), entries: new Map(), sessionFingerprints: new Map(), version: 3 } }
   }
 
   private async readTombstones(): Promise<Set<string>> {
@@ -854,17 +873,21 @@ export class TraeCredentialStore {
    * Fire-and-forget safe: a failed update only delays a tombstone change until
    * the next mirror or delete, so errors are swallowed like the readers'.
    */
-  private async updateTombstones(mutator: (ids: Set<string>, entries: Map<string, number>) => void): Promise<void> {
+  private async updateTombstones(mutator: (ids: Set<string>, entries: Map<string, number>, sessionFingerprints: Map<string, string>) => void): Promise<void> {
     const path = this.deletedPath()
     await this.cleanOrphanTombstoneLock()
     await withFileLock(path, async () => {
       const document = await this.readTombstoneDocument()
-      mutator(document.ids, document.entries)
+      mutator(document.ids, document.entries, document.sessionFingerprints)
       for (const id of document.ids) if (!document.entries.has(id)) document.entries.set(id, 0)
       await writeFileAtomic(path, `${JSON.stringify({
-        version: 2,
+        version: 3,
         ids: [...document.ids],
-        entries: [...document.entries].filter(([id]) => document.ids.has(id)).map(([id, recordedAtMs]) => ({ id, recordedAtMs })),
+        entries: [...document.entries].filter(([id]) => document.ids.has(id)).map(([id, recordedAtMs]) => ({
+          id,
+          recordedAtMs,
+          ...document.sessionFingerprints.has(id) ? { sessionFingerprint: document.sessionFingerprints.get(id)! } : {},
+        })),
       }, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 })
     }).catch(() => undefined)
   }
@@ -918,7 +941,7 @@ export class TraeCredentialStore {
     const enrichedOwn = own.map(credential => withUidFusion(credential, fusionByOldUid))
     // The tombstone drop and the mirror write below run in that order but are
     // independent files; the drop is atomic here, under the tombstone lock.
-    const tombstoneDocument = await this.readTombstoneDocument()
+    let tombstoneDocument = await this.readTombstoneDocument()
     let tombstones = tombstoneDocument.ids
     const legacyFusionTombstones = new Set<string>()
     for (const credential of enrichedDiscovered) {
@@ -930,15 +953,54 @@ export class TraeCredentialStore {
       }
     }
     if (legacyFusionTombstones.size > 0) {
-      await this.updateTombstones((ids, entries) => {
-        for (const id of legacyFusionTombstones) { ids.delete(id); entries.delete(id) }
+      await this.updateTombstones((ids, entries, sessionFingerprints) => {
+        for (const id of legacyFusionTombstones) { ids.delete(id); entries.delete(id); sessionFingerprints.delete(id) }
+      })
+      tombstoneDocument = await this.readTombstoneDocument()
+      tombstones = tombstoneDocument.ids
+    }
+    // Upgrade a legacy tombstone in place: keep suppressing the session that is
+    // currently signed in, but remember its fingerprint so a later re-login can
+    // clear the tombstone just like a deletion made by this build.
+    const adoptedSessions = new Map<string, string>()
+    for (const id of tombstones) {
+      if (tombstoneDocument.sessionFingerprints.has(id)) continue
+      const current = enrichedDiscovered.find(credential => traeAccountIdMatches(credential, id))
+      if (current === undefined) continue
+      const fingerprint = traeSessionFingerprint(current)
+      if (fingerprint !== undefined) adoptedSessions.set(id, fingerprint)
+    }
+    if (adoptedSessions.size > 0) {
+      await this.updateTombstones((_ids, _entries, sessionFingerprints) => {
+        for (const [id, fingerprint] of adoptedSessions) sessionFingerprints.set(id, fingerprint)
+      })
+      tombstoneDocument = await this.readTombstoneDocument()
+      tombstones = tombstoneDocument.ids
+    }
+    // New and adopted tombstones remember the deleted/current session, so a
+    // later refresh-token rotation (a genuine re-login) can clear the
+    // suppression without requiring the user to edit DSH's state files by hand
+    // (#191). A tombstone still lacking a fingerprint has no desktop session to
+    // compare and remains fail-closed until the stale cleanup below drops it.
+    const reauthenticated = new Set<string>()
+    for (const id of tombstones) {
+      const recorded = tombstoneDocument.sessionFingerprints.get(id)
+      if (recorded === undefined) continue
+      const current = enrichedDiscovered.find(credential => traeAccountIdMatches(credential, id))
+      if (current === undefined) continue
+      const fingerprint = traeSessionFingerprint(current)
+      if (fingerprint !== undefined && fingerprint !== recorded) reauthenticated.add(id)
+    }
+    if (reauthenticated.size > 0) {
+      await this.updateTombstones((ids, entries, sessionFingerprints) => {
+        for (const id of reauthenticated) { ids.delete(id); entries.delete(id); sessionFingerprints.delete(id) }
       })
       tombstones = await this.readTombstones()
     }
     const stale = [...tombstones].some(id => !enrichedDiscovered.some(credential => traeAccountIdMatches(credential, id)))
-    if (stale) await this.updateTombstones((ids, entries) => {
+    if (stale) await this.updateTombstones((ids, entries, sessionFingerprints) => {
       for (const id of [...ids]) {
-        if (!enrichedDiscovered.some(credential => traeAccountIdMatches(credential, id))) { ids.delete(id); entries.delete(id) }
+        if (!enrichedDiscovered.some(credential => traeAccountIdMatches(credential, id))) { ids.delete(id); entries.delete(id); sessionFingerprints.delete(id) }
       }
     })
     const candidates = enrichedDiscovered.filter(credential =>
@@ -1596,6 +1658,13 @@ export class TraeCredentialStore {
       if (!traeAccountIdMatches(enriched, accountId)) continue
       for (const id of traeAccountIds(enriched)) aliases.add(id)
     }
+    const deletedSessions = new Map<string, string>()
+    for (const credential of discoveredForFusion) {
+      const fingerprint = traeSessionFingerprint(credential)
+      if (fingerprint === undefined) continue
+      const enriched = withUidFusion(credential, fusionByOldUid)
+      for (const id of traeAccountIds(enriched)) if (aliases.has(id)) deletedSessions.set(id, fingerprint)
+    }
     for (const path of this.ownCandidates()) {
       const dropped = await withFileLock(path, async () => {
         // `parseOwn`'s `undefined` (an unreadable file) is normalized to `null`
@@ -1618,10 +1687,13 @@ export class TraeCredentialStore {
     // Tombstone BEFORE the next mirror can run: a delete that is not remembered
     // is a delete the next refresh undoes. The add happens under the tombstone
     // lock so it cannot be lost to a concurrent mirror's drop.
-    await this.updateTombstones((ids, entries) => {
+    await this.updateTombstones((ids, entries, sessionFingerprints) => {
       for (const id of aliases) {
         ids.add(id)
         entries.set(id, Date.now())
+        const fingerprint = deletedSessions.get(id)
+        if (fingerprint === undefined) sessionFingerprints.delete(id)
+        else sessionFingerprints.set(id, fingerprint)
       }
     })
     // If the id was this account's binding, forget it so `current()` falls back

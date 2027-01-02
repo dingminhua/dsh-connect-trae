@@ -48,7 +48,7 @@ describe('classifyProbeResult', () => {
   it('reads 4001 as "this channel does not serve it" — the only code that may say so', () => {
     const classified = classifyProbeResult({
       ok: false, status: 400, kind: 'client',
-      message: 'Trae does not serve this model under the SOLO function the request used (config_name rejected) · Trae code 4001',
+      message: 'Trae does not serve this model under the SOLO function the request used (config_name rejected); refresh the model catalog in case the upstream model id changed · Trae code 4001',
     }, false)
     expect(classified.verdict).toBe('unsupported')
   })

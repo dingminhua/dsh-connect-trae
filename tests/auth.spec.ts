@@ -263,6 +263,21 @@ describe('TraeCredentialStore', () => {
     await expect(store.accounts()).resolves.toHaveLength(0)
   })
 
+  it('adopts a legacy tombstone session so a later re-login can clear it', async () => {
+    const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted')
+    const id = traeAccountId({ edition: 'cn', userId: 'demo-user' })
+    await writeFile(file, storage('legacy-session', Date.now() + 3_600_000, undefined, 'demo-user'))
+    await writeFile(deleted, JSON.stringify({ version: 2, ids: [id], entries: [{ id, recordedAtMs: Date.now() }] }))
+    const store = new TraeCredentialStore({ storagePath: file, edition: 'cn', ownPath: own, refresh: async () => { throw new Error('unused') } })
+    await expect(store.accounts()).resolves.toHaveLength(0)
+    const document = JSON.parse(storage('new-session', Date.now() + 7_200_000, undefined, 'demo-user')) as Record<string, string>
+    const auth = JSON.parse(document[TRAE_AUTH_STORAGE_KEY]!) as Record<string, unknown>
+    document[TRAE_AUTH_STORAGE_KEY] = JSON.stringify({ ...auth, refreshToken: 'rotated-refresh' })
+    await writeFile(file, JSON.stringify(document))
+    await expect(store.accounts()).resolves.toHaveLength(1)
+    expect(await readFile(own, 'utf8')).toContain('new-session')
+  })
+
   it('records a fresh deletion time when an entry-zero tombstone is explicitly deleted again', async () => {
     const dir = await temp(); const file = join(dir, 'storage.json'); const own = join(dir, 'own.json'); const deleted = join(dir, 'own.json.deleted')
     const id = traeAccountId({ edition: 'cn', userId: 'demo-new-user' })
@@ -864,6 +879,33 @@ describe('TraeCredentialStore', () => {
     expect((await readdir(dir)).filter(name => name.includes('dsh-backup'))).toHaveLength(0)
     // The plugin's own copy is still dropped — that one it owns.
     expect(await readFile(own, 'utf8')).not.toContain('own-a')
+  })
+
+  it('mirrors a deleted account again when the desktop login starts a new session (issue #191)', async () => {
+    const dir = await temp(); const desktop = join(dir, 'storage.json'); const own = join(dir, 'own.json')
+    await writeFile(desktop, storage('app-old-session', Date.now() + 3_600_000, undefined, 'user-a'))
+    await writeFile(own, JSON.stringify({ version: 2, credentials: [{
+      accessToken: 'own-a', refreshToken: 'rt', userId: 'user-a', host: 'https://api.trae.cn',
+      expiresAtMs: Date.now() + 86_400_000, source: 'dsh', edition: 'cn',
+    }] }))
+    const store = new TraeCredentialStore({
+      storagePath: desktop, edition: 'cn', ownPath: own,
+      runningApps: async () => new Set(['cn']),
+      refresh: async () => { throw new Error('unused') },
+    })
+    const id = traeAccountId({ userId: 'user-a', edition: 'cn' })!
+    await store.deleteAccount(id)
+    // The running app could not be signed out, so the same desktop session is
+    // still suppressed by the tombstone.
+    await expect(store.accounts()).resolves.toHaveLength(0)
+    // A rotated refresh token is a new desktop login, not the session the user
+    // deleted. It must clear the tombstone and become visible again.
+    const document = JSON.parse(storage('app-new-session', Date.now() + 7_200_000, undefined, 'user-a')) as Record<string, string>
+    const auth = JSON.parse(document[TRAE_AUTH_STORAGE_KEY]!) as Record<string, unknown>
+    document[TRAE_AUTH_STORAGE_KEY] = JSON.stringify({ ...auth, refreshToken: 'new-refresh-token' })
+    await writeFile(desktop, JSON.stringify(document))
+    await expect(store.accounts()).resolves.toHaveLength(1)
+    expect(await readFile(own, 'utf8')).toContain('app-new-session')
   })
 
   it('remembers one deleted account without blocking the mirror of another', async () => {

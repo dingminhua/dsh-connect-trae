@@ -320,6 +320,8 @@ export interface TraeSoloClientOptions {
   route?: TraeChatRoute
   fetchImpl?: typeof fetch
   log?: (message: string, detail?: unknown) => void
+  /** Record channel-level refusals while trying v5 → v3 → legacy. */
+  onChannelFallback?: (transport: string, detail: string) => void
   /**
    * CN consumer panels use the official agent-v3 `create_agent_task` transport
    * for chat and its `solo_agent` model roster. Current-turn images are rejected
@@ -511,15 +513,20 @@ export class TraeSoloUpstreamClient {
   }
 
   async chatStream(bodyJson: string, signal?: AbortSignal, functionName?: string): Promise<TraeChatResult> {
+    const fallbacks: string[] = []
     if (this.options.agentV3 === true) {
       // Trae CN's official client moved its main conversation to agent-v5
       // (`/api/agent/v5/generate`); v3 endpoints answer third-party clients
       // with 4011/U002 since 2026-12-26. Try v5 first, then fall back to v3 and
       // legacy llm_utils_chat when v5 cannot serve this model/endpoint or
       // rejects this channel with U002 while v3 may still admit it.
-      const v5 = await runTraeAgentV5Chat({ options: this.options, fetchImpl: this.fetchImpl }, bodyJson, signal)
+      const options: TraeSoloClientOptions = {
+        ...this.options,
+        onChannelFallback: (transport, detail) => { fallbacks.push(`${transport} ${detail}`) },
+      }
+      const v5 = await runTraeAgentV5Chat({ options, fetchImpl: this.fetchImpl }, bodyJson, signal)
       if (v5 !== undefined) return v5
-      const result = await runTraeAgentV3Chat({ options: this.options, fetchImpl: this.fetchImpl }, bodyJson, signal)
+      const result = await runTraeAgentV3Chat({ options, fetchImpl: this.fetchImpl }, bodyJson, signal)
       if (result !== undefined) return result
     }
     let prepared: string
@@ -622,7 +629,7 @@ export class TraeSoloUpstreamClient {
     // still says `HTTP 403` would then become `AUTH`; label it with 429 instead.
     const reportedStatus = kind === 'soft_rate' && response.status !== 429 ? 429 : response.status
     const message = reportedStatus !== response.status
-      ? `${text || 'access rejected'} (rate-limited on this channel, HTTP 429)`
+      ? `${text || 'access rejected'} (rate-limited on this channel, HTTP 429)${fallbacks.length > 0 ? ` · channel fallback: ${fallbacks.join(' -> ')}` : ''}`
       : (text || `Trae SOLO returned HTTP ${response.status}`)
     return { ok: false, status: reportedStatus, kind, message }
   }

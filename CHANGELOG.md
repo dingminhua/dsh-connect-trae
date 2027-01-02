@@ -1,6 +1,46 @@
 # Changelog
 
-## Unreleased
+## 4.20.10 (2027-01-02)
+
+### Fixes
+
+#### CN agent-v5 延迟工具协议修复空 toolUse（issue #187 / PR #188）
+
+4.20.9 把真实工具直接放进 `available_tool_list`，但 Trae v5 对该模型只允许直接调用
+`ToolSearch` / `DeferExecuteTool`，真实工具必须经两步延迟调用。模型裸调 `run_code` 时网关会
+丢弃调用，却仍返回 `finish_reason: "tool_calls"`，DSH 于是收到一段计划文字后正常结束。
+
+现在 `available_tool_list` 只广告两个发现工具并补足 10 槽，真实工具仍以原名声明在
+`mcp_tool_names` / `mcp_tools`；提示词在预算裁剪前预留空间，再加入两步调用规则，4026 的
+半预算重试也不会因规则再次超限。若上游仍报告 `tool_calls` 却没有任何调用帧，插件发
+`V5_EMPTY_TOOL_CALL` 可重试错误，不再静默完成。真实 CN 验证：`deepseek-v4.1-flash-1214`
+与 `DeepSeek-V4-Pro-Official` 的 subagent 委派均首轮返回真实 `tool_calls`。
+
+#### 删除账号墓碑识别桌面端重新登录（issue #191）
+
+墓碑过去只保存账号 id 与删除时间。Trae 桌面端仍登录着该账号时，用户在插件里反复重新登录
+也不会清掉墓碑，账号镜像一直被压制。现在删除时保存本次桌面会话的 SHA-256 指纹（只存哈希，
+不存 token）；refresh token 轮换代表新会话，会自动清除对应墓碑并重新镜像。同一会话仍被压制，
+旧版本没有指纹的墓碑会在首次读取时记录当前会话指纹但仍保持压制，后续重新登录即可自动清除，
+避免升级后误复活账号。
+
+#### 长会话输入风控给出可读恢复路径（issue #189）
+
+上游在推理前返回 `finish_reason: "input_sensitive_content"` 时，插件不再只把原始 reason 丢给
+DSH，而是提示先 fork 会话再 compact，或开新会话并粘贴当前任务摘要。README 中英说明同步补充：
+这是上游输入侧审查，不是插件解析、账号或工具定义故障。
+
+#### 保留 v5 → v3 → legacy 的回退原因，4001 提示刷新目录（issue #191）
+
+CN 聊天在 v5 / v3 都返回 `403 4011 U002` 后，legacy 仍会把最终错误归类为 429；现在错误文本保留
+`channel fallback: v5 … -> v3 …` 的原始拒绝原因，避免只看到被改写的限流结论。`4001`
+`config_name rejected` 的可读提示也补充「刷新模型目录」，覆盖上游轮换模型 id 的情况。
+
+#### 超过 128 KiB 的 CN v5 请求实测通过（issue #192）
+
+4.20.9 已包含 v5 10 槽准入与 v3 256 KiB 传输副本压缩。本次用 143,364 字符的提示词真实调用
+`deepseek-v4.1-flash-1214`，返回 `pong` / `stop`，未再触发 U002。因此不增加报告者建议的 128 KiB
+启发式截断；该阈值不是当前 v5 通道的限制。
 
 ### Features
 
@@ -12,9 +52,11 @@
 
 **踩过的坑二：同一份应答有两套形状在同时使用。** 官方 iCube / SaaS 分支读嵌套的 `Result.Data.UserInfo`，marscode 分支把 `Result` 本身当用户信息读（`UserID` / `ScreenName` / `NonPlainTextEmail` / `AIRegion` / `UIDFusionInfo`）。只硬读嵌套那套时，走到平铺分支上会变成「HTTP 200 但账号名与 userId 全空」，凭据存下来没人认得。现在两套都读、嵌套优先，平铺形状由 `tests/oauth.spec.ts` 用例锁住。
 
-**做法。** `src/oauth.ts` 新增 PKCE S256、设备 EC P-256 keypair、授权 URL 拼装、回调解析、`start` / `poll` / `cancel` / `dispose` 状态机与 30 分钟超时；`src/status-paths.ts` / `src/web-status.ts` / `src/index.ts` 加 `POST ?action=start`、`GET ?action=poll` 两个路由与单实例服务；`src/client/OAuthSignIn.tsx` 在用户手势内同步打开占位标签页（否则弹窗被拦）、2 秒轮询、可取消、被拦时给手动打开链接，并且**挂在账号池条件之外**——已登录且带账号池时仍然渲染；中英各 15 条 `row.oauth*` 文案。
+**做法。** `src/oauth.ts` 新增 PKCE S256、per-attempt state、设备 EC P-256 keypair、授权 URL 拼装、回调解析、`start` / `poll` / `cancel` / `dispose` 状态机与 30 分钟超时；`src/status-paths.ts` / `src/web-status.ts` / `src/index.ts` 加 `POST ?action=start`、`GET ?action=poll`、`POST ?action=cancel` 三个路由与单实例服务；`src/client/OAuthSignIn.tsx` 在用户手势内同步打开占位标签页（否则弹窗被拦）、2 秒轮询、可取消、被拦时给手动打开链接，并且**挂在账号池条件之外**——已登录且带账号池时仍然渲染。远程 Web 连接隐藏该入口并说明改用桌面端 / CLI，因为浏览器里的 `127.0.0.1` 不是 DSH Host。
 
-**测试。** `tests/oauth.spec.ts` 13 条：PKCE、授权 URL 全字段、回调解析降级、真 loopback 往返、`ExchangeToken` 请求体与 PEM、`GetUserInfo` 请求头断言、平铺应答形状、失败 / 无码 / 跨面板 / 取消 / 未接线区域。`tests/card-styles.spec.tsx` 加一条共存用例：旧挂载点写在账号 section 的 `pool !== undefined ? null : ...` 分支里，带池时整块被吞掉，而当时全量测试仍然是绿的——`oauth.spec.ts` 测的是 Host 侧协议与状态机，样式守卫只查 class 有没有对应规则，两者都看不见「渲染条件把整块吞了」。
+**安全与资源清理。** 回调校验 state（常量时间比较），错误 state 不终结会话；成功页转义上游账号名并加 CSP；取消会 Abort 正在进行的 token exchange，超时进入 5 分钟保留期后删除；并发 start 用 reservation 限制为 4。插件登记的私钥原子写入 `$DSH_HOME/.trae-oauth-device.json`（0600，含 edition / device / machine 元数据），首次生成受文件锁单飞保护，并由 identity 合并进刷新签名，浏览器-only 登录不会退回到无设备证明的旧刷新协议。
+
+**测试。** `tests/oauth.spec.ts` 覆盖 PKCE、state、授权 URL 全字段、回调解析降级、真 loopback 往返、`ExchangeToken` 请求体与 PEM、`GetUserInfo` 请求头断言、平铺应答形状、XSS、失败 / 无码 / 跨面板 / 取消 / 并发上限 / 未接线区域 / keypair 刷新合并；`tests/oauth-route.spec.ts` 锁住方法与 Origin 门禁；`tests/oauth-signin.spec.tsx` 覆盖远程判定、点击取消、卸载与迟到 start 响应的取消、Host 拒绝；`tests/card-styles.spec.tsx` 验证登录区块与账号池共存。
 
 ### Fixes
 

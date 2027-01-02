@@ -73,7 +73,7 @@ import type { TraePoolCredits, TraePoolMember, TraePoolProbe } from './account-p
 import { checkinAllAccounts, probeUpdatesOf, testAllAccounts, type TraePoolRunnerDeps } from './account-pool-run.ts'
 import type { TraePoolCheckinRow, TraePoolTestRow } from './account-pool-run.ts'
 import { dropTraePoolProbe, readTraePoolProbes, writeTraePoolProbes } from './account-pool-store.ts'
-import { TraeOAuthService } from './oauth.ts'
+import { TraeOAuthService, withTraeOAuthDeviceKeyPair } from './oauth.ts'
 
 export {
   adaptLegacyPiAiContext,
@@ -1119,7 +1119,12 @@ export function apply(ctx: Context, config: Config): void {
       // the CLI home's own deterministic identifiers instead of failing every
       // directory refresh and chat request.
       const cliEdition = hint ?? (region === 'ai' ? 'solo-sg' as const : 'cn' as const)
-      return resolveTraeIdentity(candidates, cliEdition)
+      // Browser sign-in can be the only login on a machine with no Trae
+      // desktop install. Its registered keypair lives in the plugin-owned
+      // OAuth file, so merge it into the CLI fallback before refresh signs a
+      // DeviceProof; otherwise the first refresh silently falls back to the
+      // superseded unsigned contract.
+      return withTraeOAuthDeviceKeyPair(await resolveTraeIdentity(candidates, cliEdition))
     }
     /**
      * The current refresh contract signs a DeviceProof with the install's own

@@ -39,11 +39,12 @@
  * @module dsh-connect-trae/oauth
  */
 
-import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { normalizeTraeCredential, normalizeTraeUidFusionInfo } from './auth.ts'
 import type { TraeCredential } from './auth.ts'
 import type { TraeDeviceKeyPair, TraeIdentity } from './identity.ts'
@@ -106,6 +107,7 @@ interface LoginAttempt {
   readonly keyPair: TraeDeviceKeyPair
   readonly identity: TraeIdentity
   readonly codeVerifier: string
+  readonly state: string
 }
 
 /** One started sign-in: the loopback server plus everything the exchange needs. */
@@ -113,6 +115,8 @@ interface LoginSession {
   readonly id: string
   readonly panel: TraePanel
   readonly close: () => void
+  readonly abort: AbortController
+  handled: boolean
   /** Authorisation timeout while pending; retention timer once settled. */
   timer: NodeJS.Timeout
   state: 'pending' | 'done' | 'error'
@@ -188,7 +192,7 @@ export function generateTraeDeviceKeyPair(): TraeDeviceKeyPair {
     publicKeyEncoding: { type: 'spki', format: 'pem' },
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   })
-  return { privateKeyPEM: privateKey, publicKeyPEM: publicKey }
+  return { privateKeyPEM: privateKey.trim(), publicKeyPEM: publicKey.trim() }
 }
 
 /** Where this plugin keeps a keypair it registered itself. */
@@ -206,25 +210,44 @@ export function traeOAuthDevicePath(): string {
  * key or upstream answers `20403 Token device not match`. Persisting it here is
  * what keeps that second step possible.
  */
-export async function readTraeOAuthDeviceKeyPair(): Promise<TraeDeviceKeyPair | undefined> {
+export async function readTraeOAuthDeviceKeyPair(identity?: TraeIdentity): Promise<TraeDeviceKeyPair | undefined> {
   try {
     const raw = recordOf(JSON.parse(await readFile(traeOAuthDevicePath(), 'utf8')) as unknown)
     const privateKeyPEM = textOf(raw?.['privateKeyPEM'])
     const publicKeyPEM = textOf(raw?.['publicKeyPEM'])
-    return privateKeyPEM === '' || publicKeyPEM === '' ? undefined : { privateKeyPEM, publicKeyPEM }
+    if (privateKeyPEM === '' || publicKeyPEM === '') return undefined
+    // Older copies carried only the keypair. When metadata is present it must
+    // match the installation asking for it, or a refresh would sign a device
+    // proof with a key registered for another machine/edition.
+    if (identity !== undefined) {
+      const edition = textOf(raw?.['edition'])
+      const deviceId = textOf(raw?.['deviceId'])
+      const machineId = textOf(raw?.['machineId'])
+      if ((edition !== '' && edition !== identity.edition)
+        || (deviceId !== '' && deviceId !== identity.deviceId)
+        || (machineId !== '' && machineId !== identity.machineId)) return undefined
+    }
+    return { privateKeyPEM, publicKeyPEM }
   } catch {
     return undefined
   }
 }
 
-/** Persist a freshly generated keypair, best-effort (a failure only costs refresh). */
-async function saveTraeOAuthDeviceKeyPair(keyPair: TraeDeviceKeyPair): Promise<void> {
-  try {
-    await writeFile(traeOAuthDevicePath(), JSON.stringify(keyPair, null, 2), { encoding: 'utf8', mode: 0o600 })
-  } catch {
-    // A sign-in that succeeded must not be reported as failed because a
-    // convenience copy could not be written.
-  }
+/** Persist the keypair atomically; a failure must abort before authorization. */
+async function saveTraeOAuthDeviceKeyPair(identity: TraeIdentity, keyPair: TraeDeviceKeyPair): Promise<void> {
+  await writeFileAtomic(traeOAuthDevicePath(), `${JSON.stringify({
+    edition: identity.edition,
+    deviceId: identity.deviceId,
+    machineId: identity.machineId,
+    ...keyPair,
+  }, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 })
+}
+
+/** Merge the plugin-registered OAuth keypair into a desktop/CLI identity. */
+export async function withTraeOAuthDeviceKeyPair(identity: TraeIdentity): Promise<TraeIdentity> {
+  if (identity.deviceKeyPair !== undefined) return identity
+  const stored = await readTraeOAuthDeviceKeyPair(identity)
+  return stored === undefined ? identity : { ...identity, deviceKeyPair: stored }
 }
 
 /**
@@ -237,11 +260,17 @@ async function saveTraeOAuthDeviceKeyPair(keyPair: TraeDeviceKeyPair): Promise<v
  */
 export async function resolveSignInKeyPair(identity: TraeIdentity): Promise<TraeDeviceKeyPair> {
   if (identity.deviceKeyPair !== undefined) return identity.deviceKeyPair
-  const stored = await readTraeOAuthDeviceKeyPair()
-  if (stored !== undefined) return stored
-  const created = generateTraeDeviceKeyPair()
-  await saveTraeOAuthDeviceKeyPair(created)
-  return created
+  // First sign-in can be started from several cards at once. The read,
+  // generate and replace must be one transaction: otherwise two sessions
+  // register different public keys and the last file write makes the other
+  // account impossible to refresh (20403 Token device not match).
+  return withFileLock(traeOAuthDevicePath(), async () => {
+    const stored = await readTraeOAuthDeviceKeyPair(identity)
+    if (stored !== undefined) return stored
+    const created = generateTraeDeviceKeyPair()
+    await saveTraeOAuthDeviceKeyPair(identity, created)
+    return created
+  })
 }
 
 /** The `auth_from` value: SOLO packages say `solo`, everything else `trae`. */
@@ -266,6 +295,7 @@ export function buildTraeAuthorizeUrl(input: {
   identity: TraeIdentity
   platformCode: string
   codeChallenge: string
+  state: string
   traceId: string
 }): string {
   const query = new URLSearchParams([
@@ -290,6 +320,7 @@ export function buildTraeAuthorizeUrl(input: {
     ['x_app_type', input.platformCode],
     ['code_challenge', input.codeChallenge],
     ['code_challenge_method', 'S256'],
+    ['state', input.state],
     // `loginScope === TRAE` in the official client: the consumer passport, and
     // the flag that makes the page offer Doubao/phone sign-in (the QR entry).
     ['doubao_passport', '1'],
@@ -317,12 +348,32 @@ export function authCodeOfCallbackQuery(rawQuery: string): string {
   }
 }
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/gu, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char]!)
+}
+
 /** A tiny HTML answer; the user is looking at a browser tab, not the card. */
 function callbackPage(title: string, detail: string): string {
   return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
-    + `<title>${title}</title><style>body{font:16px/1.6 system-ui,sans-serif;margin:64px auto;max-width:32rem;padding:0 1.5rem}`
+    + `<title>${escapeHtml(title)}</title><style>body{font:16px/1.6 system-ui,sans-serif;margin:64px auto;max-width:32rem;padding:0 1.5rem}`
     + 'h1{font-size:1.25rem}p{color:#555}</style></head>'
-    + `<body><h1>${title}</h1><p>${detail}</p></body></html>`
+    + `<body><h1>${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p></body></html>`
+}
+
+function callbackHeaders(): Record<string, string> {
+  return {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'",
+    'X-Content-Type-Options': 'nosniff',
+  }
+}
+
+function stateMatches(expected: string, received: string): boolean {
+  const left = Buffer.from(expected)
+  const right = Buffer.from(received)
+  return left.length === right.length && timingSafeEqual(left, right)
 }
 
 /** Bind a one-off server to an ephemeral loopback port and report it. */
@@ -368,6 +419,7 @@ async function readJsonResponse(response: Response, label: string): Promise<Reco
  */
 export class TraeOAuthService implements TraeOAuthDeps {
   private readonly sessions = new Map<string, LoginSession>()
+  private starting = 0
   private readonly identity: (panel: TraePanel) => Promise<TraeIdentity>
   private readonly store: (panel: TraePanel) => TraeOAuthCredentialSink
   private readonly log: (message: string, detail?: unknown) => void
@@ -386,6 +438,19 @@ export class TraeOAuthService implements TraeOAuthDeps {
   }
 
   async start(panel: TraePanel): Promise<TraeOAuthStartResult> {
+    const pending = [...this.sessions.values()].filter(session => session.state === 'pending').length
+    if (pending + this.starting >= 4) {
+      throw new Error('too many pending browser sign-ins; finish or cancel one before starting another')
+    }
+    this.starting += 1
+    try {
+      return await this.startSession(panel)
+    } finally {
+      this.starting -= 1
+    }
+  }
+
+  private async startSession(panel: TraePanel): Promise<TraeOAuthStartResult> {
     const region = regionOfPanel(panel)
     const consoleHost = CONSOLE_HOST[region]
     const apiHost = API_HOST[region]
@@ -396,6 +461,7 @@ export class TraeOAuthService implements TraeOAuthDeps {
     const keyPair = await resolveSignInKeyPair(identity)
     const { codeVerifier, codeChallenge } = traePkcePair()
     const loginId = randomUUID()
+    const state = randomBytes(32).toString('base64url')
     const attempt: LoginAttempt = {
       panel,
       apiHost,
@@ -403,6 +469,7 @@ export class TraeOAuthService implements TraeOAuthDeps {
       keyPair,
       identity,
       codeVerifier,
+      state,
     }
 
     // The handler closes over `slot`, which is filled once the port is known —
@@ -413,7 +480,9 @@ export class TraeOAuthService implements TraeOAuthDeps {
       void this.handleCallback(attempt, slot, req, res)
     })
     const port = await listenOnLoopback(server)
+    const abort = new AbortController()
     const close = (): void => {
+      abort.abort()
       try {
         server.close()
       } catch {
@@ -423,13 +492,11 @@ export class TraeOAuthService implements TraeOAuthDeps {
     const timer = setTimeout(() => {
       const session = this.sessions.get(loginId)
       if (session === undefined || session.state !== 'pending') return
-      session.state = 'error'
-      session.error = 'the browser never came back (sign-in timed out)'
-      session.close()
+      this.settle(session, { state: 'error', error: 'the browser never came back (sign-in timed out)' })
     }, AUTHORIZATION_TIMEOUT_MS)
     timer.unref?.()
 
-    const session: LoginSession = { id: loginId, panel, close, timer, state: 'pending' }
+    const session: LoginSession = { id: loginId, panel, close, abort, handled: false, timer, state: 'pending' }
     this.sessions.set(loginId, session)
     slot.session = session
 
@@ -442,6 +509,7 @@ export class TraeOAuthService implements TraeOAuthDeps {
       identity,
       platformCode: refreshPlatformCodeOf(identity.edition),
       codeChallenge,
+      state,
       traceId: loginId,
     })
     this.log('[trae-oauth] started', { panel, edition: identity.edition })
@@ -464,6 +532,8 @@ export class TraeOAuthService implements TraeOAuthDeps {
   async cancel(panel: TraePanel, loginId: string): Promise<void> {
     const session = this.sessions.get(loginId)
     if (session === undefined || session.panel !== panel) return
+    session.state = 'error'
+    session.error = 'sign-in cancelled'
     clearTimeout(session.timer)
     session.close()
     this.sessions.delete(loginId)
@@ -472,6 +542,7 @@ export class TraeOAuthService implements TraeOAuthDeps {
   /** Release every loopback server (plugin unload / DSH shutdown). */
   dispose(): void {
     for (const session of this.sessions.values()) {
+      session.state = 'error'
       clearTimeout(session.timer)
       session.close()
     }
@@ -502,20 +573,39 @@ export class TraeOAuthService implements TraeOAuthDeps {
     const at = url.indexOf('?')
     const path = at === -1 ? url : url.slice(0, at)
     const rawQuery = at === -1 ? '' : url.slice(at + 1)
+    const query = new URLSearchParams(rawQuery)
     if (path !== CALLBACK_PATH && path !== LOGIN_CONFIRM_PATH) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('not found')
       return
     }
+    if (session.handled || session.state !== 'pending') {
+      res.writeHead(409, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('sign-in session is no longer pending')
+      return
+    }
+    if (!stateMatches(attempt.state, query.get('state') ?? '')) {
+      // A local scan or malicious page must not be able to cancel the user's
+      // legitimate browser authorization.
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('invalid sign-in state')
+      return
+    }
+    session.handled = true
     const authCode = authCodeOfCallbackQuery(rawQuery)
     if (authCode === '') {
       this.settle(session, { state: 'error', error: 'the browser came back without an authorisation code' })
-      res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.writeHead(400, callbackHeaders())
       res.end(callbackPage('登录未完成', '授权页没有返回授权码。请回到设置页重新点击登录。'))
       return
     }
     try {
-      const credential = await this.exchange(attempt, authCode)
+      const credential = await this.exchange(attempt, authCode, session.abort.signal)
+      if (session.state !== 'pending' || session.abort.signal.aborted) {
+        res.writeHead(409, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('sign-in session was cancelled')
+        return
+      }
       const { source: _source, ...storable } = credential
       const written = await this.store(attempt.panel).importAccounts([storable])
       const accountName = credential.accountName ?? ''
@@ -528,13 +618,18 @@ export class TraeOAuthService implements TraeOAuthDeps {
         // passing the undefined through, and an absent id reads the same.
         ...accountId === undefined ? {} : { accountId },
       })
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.writeHead(200, callbackHeaders())
       res.end(callbackPage('登录成功', `${accountName === '' ? '账号' : accountName} 已加入 dsh-connect-trae，可以关闭此页返回 DSH。`))
       this.log('[trae-oauth] credential stored', { panel: attempt.panel, edition: attempt.edition, accounts: written.length })
     } catch (error: unknown) {
+      if (session.state !== 'pending' || session.abort.signal.aborted) {
+        res.writeHead(409, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('sign-in session was cancelled')
+        return
+      }
       const message = error instanceof Error ? error.message : String(error)
       this.settle(session, { state: 'error', error: message })
-      res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.writeHead(500, callbackHeaders())
       res.end(callbackPage('登录失败', '换取凭据失败，请回到设置页查看错误信息并重试。'))
       this.log('[trae-oauth] exchange failed', { panel: attempt.panel, edition: attempt.edition, message })
     }
@@ -558,7 +653,7 @@ export class TraeOAuthService implements TraeOAuthDeps {
    * Two calls, in this order, because the profile endpoint needs the token the
    * first one returns — the same order `convertCredentialToUserInfo` uses.
    */
-  private async exchange(attempt: LoginAttempt, authCode: string): Promise<TraeCredential> {
+  private async exchange(attempt: LoginAttempt, authCode: string, signal: AbortSignal): Promise<TraeCredential> {
     const { identity, edition, keyPair, apiHost } = attempt
     const os = platformWord(identity.platform)
     const exchangeBody = {
@@ -585,7 +680,7 @@ export class TraeOAuthService implements TraeOAuthDeps {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(exchangeBody),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     })
     const exchangePayload = await readJsonResponse(exchanged, 'Trae sign-in ExchangeToken')
     const result = recordOf(exchangePayload['Result'])
@@ -621,7 +716,7 @@ export class TraeOAuthService implements TraeOAuthDeps {
         IDEVersion: identity.appVersion ?? '',
         GetUIDFusionInfo: true,
       }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     })
     const profilePayload = await readJsonResponse(profile, 'Trae sign-in GetUserInfo')
     const profileResult = recordOf(profilePayload['Result']) ?? {}

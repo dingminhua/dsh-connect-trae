@@ -58,6 +58,24 @@ describe('Trae SOLO protocol', () => {
     expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toMatchObject({ function: 'solo_agent' })
   })
 
+  it('preserves the v5 and v3 U002 channel refusals when legacy reports the final 429', async () => {
+    const refusal = JSON.stringify({ code: 4011, message: 'access_rejected [U002]' })
+    const fetchImpl = vi.fn(async () => new Response(refusal, { status: 403, headers: { 'content-type': 'application/json' } }))
+    const client = new TraeSoloUpstreamClient({
+      credential: async () => ({ ...credential, edition: 'cn', host: 'https://api.trae.cn', userRegion: 'CN' }),
+      identity: async () => ({ ...identity, edition: 'cn' }),
+      agentV3: true,
+      fetchImpl,
+    })
+    const result = await client.chatStream(JSON.stringify({ model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'ping' }] }))
+    expect(result).toMatchObject({ ok: false, status: 429, kind: 'soft_rate' })
+    if (result.ok) return
+    expect(result.message).toContain('channel fallback: v5')
+    expect(result.message).toContain('v3')
+    expect(result.message).toContain('U002')
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+  })
+
   it('converts OpenAI messages, model and tools to the evidenced SOLO format', () => {
     const prepared = JSON.parse(prepareSoloBody(JSON.stringify({
       model: 'glm-5.2', messages: [{ role: 'user', content: 'hello' }, { role: 'assistant', tool_calls: [{ id: '1', function: { name: 'read', arguments: '{}' } }] }],

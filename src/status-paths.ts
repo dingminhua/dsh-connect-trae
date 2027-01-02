@@ -571,14 +571,14 @@ export const TRAE_REGION_PARAM = 'region'
 export const TRAE_OAUTH_PATH = '/plugins/dsh-connect-trae/oauth'
 
 /** The sign-in endpoint's steps. */
-export type TraeOAuthAction = 'start' | 'poll'
+export type TraeOAuthAction = 'start' | 'poll' | 'cancel'
 
 /** Read the sign-in action off a request URL; unknown/absent means undefined. */
 export function oauthActionOf(url: string): TraeOAuthAction | undefined {
   const at = url.indexOf('?')
   if (at === -1) return undefined
   const value = new URLSearchParams(url.slice(at + 1)).get('action')
-  return value === 'start' || value === 'poll' ? value : undefined
+  return value === 'start' || value === 'poll' || value === 'cancel' ? value : undefined
 }
 
 /**

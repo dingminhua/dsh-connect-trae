@@ -26,6 +26,12 @@ const POLL_INTERVAL_MS = 2_000
 /** 本地放弃等待的时限，与 Host 侧 loopback server 的 30 分钟一致。 */
 const WAIT_TIMEOUT_MS = 30 * 60_000
 
+/** Loopback OAuth only works when the browser runs on the DSH host itself. */
+export function supportsLoopbackOAuth(hostname: string = typeof window === 'undefined' ? '' : window.location.hostname): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/gu, '')
+  return host === '' || host === 'localhost' || host === '127.0.0.1' || host === '::1'
+}
+
 /** `?action=start` 的应答形状（token 不在其中）。 */
 interface StartAnswer {
   loginId?: unknown
@@ -63,10 +69,21 @@ function textOf(value: unknown): string {
 export function OAuthSignIn({ t, panel, onChanged }: OAuthSignInProps): ReactElement {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const mounted = useRef(true)
+  const activeLoginId = useRef<string | undefined>(undefined)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+  useEffect(() => () => {
+    const loginId = activeLoginId.current
+    if (loginId === undefined) return
+    activeLoginId.current = undefined
+    void fetch(resolveRequestUrl(`${withTraeOAuthAction(TRAE_OAUTH_PATH, panel, 'cancel')}&loginId=${encodeURIComponent(loginId)}`), {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+      credentials: 'same-origin',
+    }).then(response => { if (!response.ok) return }).catch(() => undefined)
+  }, [panel])
 
   const start = async (): Promise<void> => {
     // 同步开一个空标签页，占住「用户手势」这个窗口期。授权页地址要等 Host 起了
@@ -80,16 +97,34 @@ export function OAuthSignIn({ t, panel, onChanged }: OAuthSignInProps): ReactEle
         headers: { accept: 'application/json' },
         credentials: 'same-origin',
       })
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({})) as StartAnswer
+        tab?.close()
+        if (mounted.current) setPhase({ kind: 'error', message: textOf(body.error) === '' ? `HTTP ${String(response.status)}` : textOf(body.error) })
+        return
+      }
       const body = await response.json() as StartAnswer
-      if (!mounted.current) return
       const loginId = textOf(body.loginId)
       const url = textOf(body.url)
-      if (!response.ok || loginId === '' || url === '') {
+      if (!mounted.current) {
+        tab?.close()
+        if (loginId !== '') void fetch(resolveRequestUrl(`${withTraeOAuthAction(TRAE_OAUTH_PATH, panel, 'cancel')}&loginId=${encodeURIComponent(loginId)}`), {
+          method: 'POST',
+          headers: { accept: 'application/json' },
+          credentials: 'same-origin',
+        }).then(response => { if (!response.ok) return }).catch(() => undefined)
+        return
+      }
+      if (loginId === '' || url === '') {
         tab?.close()
         setPhase({ kind: 'error', message: textOf(body.error) === '' ? `HTTP ${String(response.status)}` : textOf(body.error) })
         return
       }
-      if (tab !== null) tab.location.href = url
+      if (tab !== null) {
+        tab.opener = null
+        tab.location.href = url
+      }
+      activeLoginId.current = loginId
       setPhase({ kind: 'waiting', loginId, url, seconds: 0 })
     } catch (error: unknown) {
       tab?.close()
@@ -115,16 +150,25 @@ export function OAuthSignIn({ t, panel, onChanged }: OAuthSignInProps): ReactEle
           headers: { accept: 'application/json' },
           credentials: 'same-origin',
         })
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({})) as PollAnswer
+          if (cancelled || !mounted.current) return
+          activeLoginId.current = undefined
+          setPhase({ kind: 'error', message: textOf(body.error) === '' ? `HTTP ${String(response.status)}` : textOf(body.error) })
+          return
+        }
         const body = await response.json() as PollAnswer
         if (cancelled || !mounted.current) return
         const state = textOf(body.state)
         if (state === 'done') {
+          activeLoginId.current = undefined
           const account = textOf(body.accountName)
           setPhase({ kind: 'done', message: t('row.oauthDone', { account: account === '' ? t('row.transferUnnamed') : account }) })
           await onChanged?.()
           return
         }
         if (state === 'error') {
+          activeLoginId.current = undefined
           setPhase({ kind: 'error', message: textOf(body.error) === '' ? t('row.oauthSessionLost') : textOf(body.error) })
           return
         }
@@ -148,6 +192,31 @@ export function OAuthSignIn({ t, panel, onChanged }: OAuthSignInProps): ReactEle
   }, [loginId, panel, t, onChanged])
 
   const busy = phase.kind === 'opening' || phase.kind === 'waiting'
+  const cancel = async (): Promise<void> => {
+    const loginId = activeLoginId.current
+    if (loginId === undefined) return
+    try {
+      const response = await fetch(resolveRequestUrl(`${withTraeOAuthAction(TRAE_OAUTH_PATH, panel, 'cancel')}&loginId=${encodeURIComponent(loginId)}`), {
+        method: 'POST',
+        headers: { accept: 'application/json' },
+        credentials: 'same-origin',
+      })
+      if (!response.ok) throw new Error(`HTTP ${String(response.status)}`)
+      activeLoginId.current = undefined
+      if (mounted.current) setPhase({ kind: 'idle' })
+    } catch (error: unknown) {
+      if (mounted.current) setPhase({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  if (panel === 'ai' || !supportsLoopbackOAuth()) {
+    return (
+      <section className="dsm-trae-oauth" aria-label={t('row.oauthTitle')}>
+        <p className="dsm-trae-transfer-label">{t('row.oauthTitle')}</p>
+        <p className="dsm-trae-hint">{t(panel === 'ai' ? 'row.oauthRegionUnsupported' : 'row.oauthRemoteUnsupported')}</p>
+      </section>
+    )
+  }
 
   return (
     <section className="dsm-trae-oauth" aria-label={t('row.oauthTitle')}>
@@ -176,7 +245,7 @@ export function OAuthSignIn({ t, panel, onChanged }: OAuthSignInProps): ReactEle
           ? <button
               type="button"
               className="dsm-btn dsm-btn-outline"
-              onClick={() => { setPhase({ kind: 'idle' }) }}
+              onClick={() => { void cancel() }}
             >
               {t('row.oauthCancel')}
             </button>
