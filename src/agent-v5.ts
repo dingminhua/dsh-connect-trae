@@ -202,19 +202,42 @@ function isSyntheticToolSlot(name: string): boolean {
 }
 
 /**
- * Advertise real client tools as `client_<name>` (same convention as
- * agent-v3) plus the two discovery tools, then pad empty slots to 10 — the
+ * Advertise only the two discovery tools, then pad empty slots to 10 — the
  * measured Trae CN entry-gate minimum (9 entries → 403 U002, 10 → 200).
+ *
+ * Client tools are NOT listed here: v5 lists them under
+ * `allowed_deferred_tool_names` in its `metadata` event while
+ * `allowed_tool_names` holds only ToolSearch/DeferExecuteTool (captured for
+ * deepseek-v4.1-flash-1214). Listing a client tool as directly callable makes
+ * the model emit a direct call the gateway silently drops, ending the turn
+ * with finish_reason "tool_calls" and no tool_call_delta at all (issue #187).
  * Synthetic slot names are never executable and are dropped again on the
  * response side.
  */
-function availableToolListForV5(tools: Map<string, V5Tool>): string[] {
-  const names = [...new Set([
-    ...TOOL_DISCOVERY,
-    ...[...tools.keys()].map(name => `client_${name}`),
-  ])]
+function availableToolListForV5(): string[] {
+  const names = [...TOOL_DISCOVERY]
   const length = Math.max(AGENT_V5_AVAILABLE_TOOL_SLOTS, names.length)
   return Array.from({ length }, (_, index) => names[index] ?? `__trae_client_tool_slot_${index}`)
+}
+
+/**
+ * Tell the model how v5 exposes client tools. The upstream `metadata` allows
+ * only ToolSearch/DeferExecuteTool as direct calls and lists client tools under
+ * `allowed_deferred_tool_names`; without this rule the model announces a plan
+ * in text and never calls a tool, and the turn ends as "tool_calls" with zero
+ * tool_call_delta frames (issue #187, reproduced through the v5 path).
+ */
+function deferredToolRuleForV5(tools: Map<string, V5Tool>): string {
+  const example = tools.keys().next().value ?? '<ToolName>'
+  return [
+    '',
+    '[Tool use in this session]',
+    'The tools of this session are loaded on demand: to use any tool you call ToolSearch first and then DeferExecuteTool, in exactly this form:',
+    '1. ToolSearch({"tool_names":["<ToolName>"]})',
+    '2. DeferExecuteTool({"toolName":"<ToolName>","params":{<arguments of the tool>}})',
+    `Example: for the tool named ${example}, call ToolSearch({"tool_names":["${example}"]}) and then DeferExecuteTool({"toolName":"${example}","params":{...}}).`,
+    'Every tool call goes through ToolSearch first and then DeferExecuteTool, even when the conversation above shows earlier tool calls in another form. Never write a tool call as plain text, and never end your turn with only a description of what you intend to do. If the task needs a tool, finish this turn with the DeferExecuteTool call.',
+  ].join('\n')
 }
 
 /**
@@ -517,7 +540,8 @@ function buildAgentV5BodyScaled(
     4_000,
     Math.round(Math.max(Math.ceil(V5_INPUT_TOKEN_BUDGET / 4), V5_INPUT_TOKEN_BUDGET - Math.ceil(toolChars * 0.35) - imageIds.length * 1_024 - 200) * scale),
   )
-  const prompt = fitPromptBudget(rawMessages, flattenForV5(rawMessages), budget)
+  const basePrompt = fitPromptBudget(rawMessages, flattenForV5(rawMessages), budget)
+  const prompt = tools.size > 0 ? basePrompt + deferredToolRuleForV5(tools) : basePrompt
   // Budget clipping may remove an image marker from a long current-turn
   // message. Append only the image ids whose markers survived, preserving their
   // original numbers so the model never sees an orphan or mislabelled image.
@@ -568,7 +592,7 @@ function buildAgentV5BodyScaled(
   rc['variables'] = JSON.stringify(variables)
 
   const cap = t['run_context']['capabilities']
-  cap['available_tool_list'] = availableToolListForV5(tools)
+  cap['available_tool_list'] = availableToolListForV5()
   if (tools.size > 0) {
     cap['mcp_tool_names'] = { client: [...tools.keys()] }
     cap['mcp_tools'] = [{
