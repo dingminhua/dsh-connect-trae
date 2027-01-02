@@ -4,6 +4,23 @@
 
 ### Features
 
+#### 每条回复下方显示本轮消耗的 Trae 积分
+
+**背景。** 积分此前只有两个读数：输入框旁的余额、以及设置卡里的用量概览。两者都说「账户还剩多少」，没有一处回答「刚才这一轮花了多少」——而 Trae 是按请求计费的，一轮里工具往返会让模型重入好几次，余额差值既被别的会话污染，也看不到单轮的量级。
+
+**踩过的坑：积分不能挂在 pi-ai 的 usage 上。** 最直接的做法是把积分当 `usage` 的额外字段，随 `token_usage` 帧一起走。实测走不通：`dsh-llm-pi-ai` 的 `mapUsage`（`node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js:1530`）按字段重建 usage，只保留它点名的六个 token 计数，`credits` 这类未知键**必然**被丢掉，到不了助手消息。
+
+**做法。** 分两层：
+
+1. **关联**：`src/turn-credits.ts` 用 `AsyncLocalStorage` 存当前请求的关联 id，`withCreditHeader`（`src/adapter.ts:615`）把它写进本次请求的 `model.headers`——目标是本插件自己的 loopback shim，这个头不出机器，兄弟插件 `dsh-connect-workbuddy` 也用同一招。
+2. **回填**：`src/shim.ts` 的 `sseCreditTap`（`:227`）旁路读 SSE 的 `data:` 行，抓出 `usage` 里的积分写进注册表，转发字节不变、异常吞掉；`captureTraeCredits`（`src/adapter.ts:650`）在内核 `StreamChunk` 层把数字补到 `usage.traeCredits` 上。落点是内核的 chunk，不是 pi-ai 的 usage——内核 `dsh-llm/lib/index.js:1047` 是直接赋值 `this._usage = chunk.usage`、`:1147` 原样返回，未知键能一路到会话节点。
+
+**为什么两处都要包。** 内核派发请求有两条路：`prepareCall(...).stream(...)` 与直接 `adapter.stream(...)`。`prepareCall` 返回的 `stream` 走 `streamWithSnapshot`（`:2258-2266`），**不经过** `this.stream`，所以两处都包不会双层，但漏一处就会让数字随宿主走哪条路时隐时现。
+
+**客户端。** `src/client/TurnCredits.tsx` 注册在 `conversation.chat.assistant-actions`（与 workbuddy 同一座位，`order: 36` 紧跟它的 35）。按 `turn` 跨消息累加——一轮里多个请求各自计费，只显示最后一条会把片段当总量。归属判定**不读** `modelSelection` 投影：`traeCredits` 只有本插件写，它的存在本身就是证据；用投影判会在用户切走供应方后把历史轮次全部误藏。三种快照形状（`legacy.nodes`、`nodes.values()`、`nodes` + `order`）都读。文案三态：完整「本轮消耗」、有洞「本轮已报」、上游报 0 单独一句「实际扣费未确认」。小于 0.001 显示 `<0.001` 而不是 `0`。
+
+**测试。** `tests/card-turn-credits.spec.tsx` 16 条：同轮累加、跨轮隔离、`assistant-step` 形态、运行中不渲染、中断转「已报」、非数字算洞、报 0 专用文案、无积分键不渲染、未知消息不渲染、老宿主无 `useChat` 返回 null、小于 0.001 显示 `<0.001`、三种快照形状、累加器共享。
+
 #### 浏览器授权登录：不依赖本机 Trae 桌面端已登录，直接在浏览器里加账号
 
 **背景。** 取账号原本只有两条路：读本机 Trae 桌面客户端的加密凭据，或读 `traecli` 的登录态。两条都要求本机已经有一个登录好的 Trae，换机器、或者桌面端掉登录之后想临时补一个账号就没有入口。现在账号区多一个「用浏览器登录」：Host 起一次性 `127.0.0.1` loopback server，浏览器完成扫码 / 手机号授权，回调带回 `authCode` 后走 `ExchangeToken` + `GetUserInfo` 换凭据，写进插件自己的凭据存储。

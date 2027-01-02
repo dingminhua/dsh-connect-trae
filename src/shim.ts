@@ -1,7 +1,9 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { Readable } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
+import { StringDecoder } from 'node:string_decoder'
 import type { TraeCatalog } from './catalog.ts'
+import { recordTraeCredit, TRAE_CREDIT_HEADER } from './turn-credits.ts'
 import { TraeStreamFailure } from './upstream.ts'
 import type { TraeUpstreamClient, TraeUpstreamErrorKind } from './upstream.ts'
 
@@ -176,6 +178,85 @@ function writeStreamError(res: ServerResponse, failure: TraeStreamFailure): void
   res.end()
 }
 
+/**
+ * First value of a request header, whatever shape Node handed us.
+ *
+ * `IncomingMessage.headers` types a value as `string | string[] | undefined`
+ * (the array form appears for repeated headers), and only the first one can be
+ * the id this request was issued with.
+ */
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  const first = Array.isArray(value) ? value[0] : value
+  return typeof first === 'string' && first !== '' ? first : undefined
+}
+
+/**
+ * Hand one forwarded `data:` line's usage object to the credit registry.
+ *
+ * Deliberately tolerant: the bytes belong to the client, and an accounting
+ * reader that can throw would turn a malformed frame into a broken answer.
+ */
+function recordCreditLine(id: string, line: string): void {
+  if (!line.startsWith('data:')) return
+  const payload = line.slice('data:'.length).trim()
+  if (payload === '' || payload === '[DONE]') return
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(payload)
+  } catch {
+    return
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
+  const usage = (parsed as Record<string, unknown>)['usage']
+  if (usage !== undefined) recordTraeCredit(id, usage)
+}
+
+/**
+ * A pass-through that reads the SSE lines it forwards.
+ *
+ * WHY THIS LAYER. The credits figure rides on the OpenAI-shaped `usage` object
+ * the bridge writes, and pi-ai rebuilds that object field by field — so by the
+ * time the host sees a usage, the provider-specific counter is gone. The shim
+ * is the last place the bytes still exist verbatim, and `body.pipe(res)` is the
+ * one moment they pass through this process.
+ *
+ * The chunk is forwarded UNCHANGED and synchronously: reading and writing must
+ * not introduce backpressure the client did not ask for, and a parse failure is
+ * swallowed rather than allowed to close a live answer.
+ */
+function sseCreditTap(id: string): Transform {
+  const decoder = new StringDecoder('utf8')
+  let buffer = ''
+  return new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      try {
+        buffer += decoder.write(chunk)
+        let newline = buffer.indexOf('\n')
+        while (newline !== -1) {
+          // A chunk boundary can fall anywhere, including between `\r` and
+          // `\n`; the trailing `\r` of a CRLF frame is stripped per line.
+          recordCreditLine(id, buffer.slice(0, newline).replace(/\r$/, ''))
+          buffer = buffer.slice(newline + 1)
+          newline = buffer.indexOf('\n')
+        }
+      } catch {
+        // Accounting never breaks forwarding.
+      }
+      callback(null, chunk)
+    },
+    flush(callback) {
+      try {
+        buffer += decoder.end()
+        if (buffer !== '') recordCreditLine(id, buffer.replace(/\r$/, ''))
+        buffer = ''
+      } catch {
+        // Same.
+      }
+      callback()
+    },
+  })
+}
+
 function readBody(req: IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
@@ -339,6 +420,10 @@ export function createTraeShim(options: TraeShimOptions): TraeShim {
           'X-Accel-Buffering': 'no',
         })
         const body = Readable.fromWeb(result.response.body as Parameters<typeof Readable.fromWeb>[0])
+        // Read once, here: the header decides whether the tap below is worth
+        // creating at all, and `req.headers` is still alive only inside this
+        // handler.
+        const creditRequestId = firstHeader(req.headers[TRAE_CREDIT_HEADER])
         body.on('error', (error: unknown) => {
           const record = error instanceof Error
             ? { name: error.name, message: error.message, cause: error.cause ? String(error.cause) : undefined }
@@ -393,7 +478,21 @@ export function createTraeShim(options: TraeShimOptions): TraeShim {
             res.end()
           }
         })
-        body.pipe(res)
+        /**
+         * The tap is only created for OUR request: a client that does not carry
+         * the correlation header (anything but this plugin's own adapter) keeps
+         * the plain `pipe` and pays nothing for an accounting feature it did not
+         * ask for.
+         *
+         * `unpipe` is not needed: a destroyed body tears the whole chain down,
+         * and a request that dies before its usage frame simply reports no
+         * charge, which the adapter reads as "upstream said nothing".
+         */
+        if (creditRequestId === undefined) {
+          body.pipe(res)
+          return
+        }
+        body.pipe(sseCreditTap(creditRequestId)).pipe(res)
         return
       }
       writeError(res, 404, 'not_found', `No such route: ${req.method} ${url}`)

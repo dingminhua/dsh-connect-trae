@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import { createProvider } from '@earendil-works/pi-ai'
 import type { Api, AuthContext, Context, CredentialStore, Message, Model, Provider, ProviderStreams, Tool } from '@earendil-works/pi-ai'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
 import { ReasoningEffortId, resolveRetryPolicy, type RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
-import type { LlmModelInfo, LlmResolvedModelInfo, PreparedAdapterCall } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, PreparedAdapterCall, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
@@ -12,6 +13,7 @@ import { piAiRuntimeInfo, type PiAiGeneration } from './pi-ai-runtime.ts'
 import { defaultEffortFor } from './default-effort.ts'
 import type { TraeShim } from './shim.ts'
 import type { TraeRegion } from './region.ts'
+import { beginTraeCreditRequest, peekTraeCredit, releaseTraeCredit, TRAE_CREDIT_HEADER, traeCreditRequestId, withTraeCreditContext } from './turn-credits.ts'
 
 /** Provider route this bundle owns for the domestic (CN) gateway. */
 export const TRAE_PROVIDER = 'trae'
@@ -596,6 +598,111 @@ export function withContextAdaptation(api: ProviderStreams, generation: PiAiGene
 }
 
 /**
+ * Put the current call's correlation id on the request pi-ai is about to send.
+ *
+ * WHY THE HEADER IS SAFE. pi-ai merges `model.headers` into the HTTP request it
+ * sends (`openai-completions.js`, `createClient`), and the destination is this
+ * plugin's own loopback shim — a header that never leaves the machine, and one
+ * the shim reads and then ignores for forwarding purposes. It is also how the
+ * sibling `dsh-connect-workbuddy` plugin correlates its per-turn charge.
+ *
+ * WHY THE ID COMES FROM ASYNC CONTEXT. The header is stamped HERE, but the id
+ * is minted one layer up, where the chunk stream is wrapped (see
+ * {@link DefaultEffortAdapter.stream}). `model` carries no field for it, so the
+ * only way to reach this seam without a signature change is the async store the
+ * wrapper runs its pulls inside.
+ */
+export function withCreditHeader(api: ProviderStreams): ProviderStreams {
+  const stamped = (model: Model<Api>): Model<Api> => {
+    const id = traeCreditRequestId()
+    return id === undefined
+      ? model
+      : { ...model, headers: { ...model.headers, [TRAE_CREDIT_HEADER]: id } }
+  }
+  return {
+    ...api,
+    stream: (model, context, options) => api.stream(stamped(model), context, options),
+    streamSimple: (model, context, options) => api.streamSimple(stamped(model), context, options),
+  }
+}
+
+/**
+ * Attach this call's charge to the usage chunk of the kernel's own stream.
+ *
+ * WHY THIS LAYER AND NOT pi-ai's. pi-ai's assistant usage never arrives intact:
+ * `parseChunkUsage` rebuilds it field by field, and then `dsh-llm-pi-ai`'s
+ * `mapUsage` rebuilds it AGAIN on the way to the kernel
+ * (`node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js:1455`), which keeps
+ * only the six token counters it names. A `traeCredits` key placed there is
+ * dropped twice over. The kernel's `StreamChunk` usage is the last object before
+ * the chat view's `node.usage`, and unknown keys survive on it — that is where
+ * `dsh-connect-workbuddy` puts its per-turn charge, and the two plugins must
+ * stay one presentation.
+ *
+ * WHY USAGE IS HELD BACK UNTIL `finish`. The shim records a charge while it
+ * forwards bytes, and the terminal frame reaches it at roughly the same moment
+ * as the kernel's own usage chunk. Yielding usage immediately would publish a
+ * figure that is still `undefined` on a fast upstream; holding it one chunk
+ * costs nothing (the host cannot act on usage before the stream ends anyway)
+ * and makes the value deterministic. `done` also flushes it, so a stream that
+ * ends without a `finish` chunk still reports what it saw.
+ */
+async function* captureTraeCredits(
+  stream: () => AsyncIterable<StreamChunk>,
+  id: string,
+): AsyncGenerator<StreamChunk> {
+  // Registered BEFORE the first pull so a charge the shim records on the very
+  // first frame is not dropped for lack of a slot to land in.
+  beginTraeCreditRequest(id)
+  // Every pull runs inside the context, not just the construction: pi-ai builds
+  // its HTTP request lazily, on the first `next()`, so an id stamped only at
+  // construction time would be gone by the moment the header is read.
+  const iterator = withTraeCreditContext(id, () => stream()[Symbol.asyncIterator]())
+  let done = false
+  let held: (StreamChunk & { type: 'usage' }) | undefined
+  try {
+    for (;;) {
+      const result = await withTraeCreditContext(id, () => iterator.next())
+      done = result.done === true
+      if (done) {
+        if (held !== undefined) yield withCredit(held, peekTraeCredit(id))
+        return
+      }
+      const chunk = result.value
+      if (chunk.type === 'usage') {
+        held = chunk
+        continue
+      }
+      if (chunk.type === 'finish') {
+        if (held !== undefined) yield withCredit(held, peekTraeCredit(id))
+        held = undefined
+        yield chunk
+        continue
+      }
+      yield chunk
+    }
+  } finally {
+    releaseTraeCredit(id)
+    // A consumer that stopped early leaves the upstream body open; closing it
+    // also runs the same context, so an abort is attributed to this call.
+    if (!done) await withTraeCreditContext(id, () => iterator.return?.())
+  }
+}
+
+/**
+ * The usage chunk with this call's charge added.
+ *
+ * `traeCredits` is an extra key on an object whose interface has no field for a
+ * provider-specific charge — hence the cast, spelled once here. An ABSENT key
+ * means "the upstream reported no charge", which the view shows differently
+ * from a reported zero; that distinction is why `undefined` is not written as 0.
+ */
+function withCredit(chunk: StreamChunk & { type: 'usage' }, credits: number | undefined): StreamChunk {
+  if (credits === undefined) return chunk
+  return { ...chunk, usage: { ...chunk.usage, traeCredits: credits } } as StreamChunk
+}
+
+/**
  * The adapter, with the level each model runs at reported upward and the
  * selector badge this plugin advertises on its own rows.
  *
@@ -682,7 +789,29 @@ class DefaultEffortAdapter extends PiAiAdapter {
     return super.prepareCall(provider, model, signal).then(call => ({
       ...call,
       model: this.advertiseDefaultEffort(call.model),
+      // The prepared call's own `stream` re-reads the adapter generation it was
+      // captured with, so the credit wrapper has to go HERE as well as on the
+      // class method below — otherwise a prepared dispatch would bypass it.
+      stream: (options: GenerateOptions) => this.withCredits(call.stream(options)),
     }))
+  }
+
+  /**
+   * Wrap the kernel's chunk stream so it reports what the call cost.
+   *
+   * WHY BOTH `stream` AND `prepareCall`. The kernel can dispatch a request two
+   * ways — through a prepared call (`prepareCall(...).stream(...)`) or directly
+   * (`runtime.stream(...)` → `adapter.stream(...)`). Skipping either one would
+   * make the figure appear or vanish depending on which path the host happened
+   * to take for that turn, which is worse than not showing it at all.
+   */
+  override stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    return this.withCredits(super.stream(options))
+  }
+
+  /** One call, one correlation id, minted here so the shim and the header agree. */
+  private withCredits(stream: AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk> {
+    return captureTraeCredits(() => stream, randomUUID())
   }
 
   /**
@@ -778,7 +907,10 @@ export function createTraeAdapter(options: TraeAdapterOptions): TraeAdapter {
       },
     },
     models: buildModels(),
-    api: withContextAdaptation(openAICompletionsApi(), generation),
+    // Outer wrapper, because it rewrites the MODEL (the header it stamps) and
+    // reads the events of whatever the inner layers produce; the context
+    // adaptation below it only rewrites the context. Order is otherwise free.
+    api: withCreditHeader(withContextAdaptation(openAICompletionsApi(), generation)),
   })
   const provider: Provider = { ...base, getModels: () => buildModels() }
   let lastRetryPolicy: ReturnType<typeof resolveRetryPolicy> | undefined

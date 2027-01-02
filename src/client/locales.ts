@@ -277,6 +277,14 @@ export const en = {
   'composer.signedOut': 'Not signed in',
   'composer.points': 'Trae CN',
   'composer.pointsGlobal': 'Trae Global',
+  // The per-Turn charge printed under one finalized reply. "used" is the
+  // complete figure; "reported" flags a Turn whose sum has a hole in it (an
+  // interrupted reply, or a request that reported a non-number), so the number
+  // is a floor rather than a total. The zero line is its own sentence because
+  // an upstream that reports 0 has NOT told us the request was free.
+  'row.footerCredits': 'Trae · {amount} credits used this turn',
+  'row.footerCreditsPartial': 'Trae · {amount} credits reported this turn',
+  'row.footerCreditsZeroReported': 'Trae · upstream reported 0 credits (actual charge unconfirmed)',
   // The panel header's one control: a route to this plugin's own settings page.
   // It REPLACED the refresh button — the balance already re-reads when the
   // panel opens, on every account switch and every five minutes, while "where
@@ -816,6 +824,9 @@ export const zh: Record<TraeSettingsKey, string> = {
   'composer.signedOut': '未登录',
   'composer.points': 'Trae CN',
   'composer.pointsGlobal': 'Trae 国际版',
+  'row.footerCredits': 'Trae · 本轮消耗 {amount} 积分',
+  'row.footerCreditsPartial': 'Trae · 本轮已报 {amount} 积分',
+  'row.footerCreditsZeroReported': 'Trae · 上游报告 0 积分（实际扣费未确认）',
   'composer.openSettings': '设置',
   'composer.openSettingsHint': '打开本插件的设置页',
   'composer.openSettingsFailed': '这个宿主没有通向插件设置页的入口',

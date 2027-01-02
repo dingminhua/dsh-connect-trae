@@ -1301,4 +1301,13 @@ export const COMPOSER_POINTS_CSS = `
   color:var(--dsw-alias-label-tertiary,GrayText);
 }
 .dsm-trae-expiry-detail{font-size:11px;line-height:16px;opacity:.85}
+/* Per-Turn credit reading under one finalized reply. Sits in the Chat view's
+   assistant-actions row next to the shell's own controls, so it is deliberately
+   quiet: secondary label colour, no border, no background. The separator glyph
+   is drawn by the row, not here, because neighbouring entries decide whether one
+   is needed. */
+.dsm-trae-turn-footer-credits{
+  font-size:11px;line-height:16px;white-space:nowrap;
+  color:var(--dsw-alias-label-secondary,GrayText);
+}
 `

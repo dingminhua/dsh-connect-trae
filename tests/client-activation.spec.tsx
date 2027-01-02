@@ -149,6 +149,7 @@ describe('client entry activation on 0.1.7', () => {
     // provider that is not ours.
     expect(slots.registrations.map(entry => entry.name).sort())
       .toEqual([
+        'conversation.chat.assistant-actions',
         'conversation.composer.dock',
         'conversation.input.model.label',
         'conversation.input.right',
@@ -238,6 +239,7 @@ describe('client entry activation on 0.1.7', () => {
     // thrown — which is exactly the reported error.
     const names = slots.registrations.map(entry => entry.name).sort()
     expect(names).toEqual([
+      'conversation.chat.assistant-actions',
       'conversation.composer.dock',
       'conversation.input.model.label',
       'conversation.input.right',
@@ -295,6 +297,7 @@ describe('client entry activation on 0.1.7', () => {
     // tree, so that nested `inject` is still pending at flush time — the same
     // deferral the page itself went through one frame earlier.
     expect(slots.registrations.map(entry => entry.name).sort()).toEqual([
+      'conversation.chat.assistant-actions',
       'conversation.composer.dock',
       'conversation.input.right',
       'settings.section',
@@ -323,7 +326,7 @@ describe('client entry activation on 0.1.7', () => {
     // rather than left implied. The fifth is the model-picker label, which
     // needs no settings at all (it reads the usage route directly).
     const slots = ctx.get('slots') as unknown as Slots
-    expect(slots.registrations).toHaveLength(5)
+    expect(slots.registrations).toHaveLength(6)
     expect(errors).toHaveLength(0)
 
     spy.mockRestore()
