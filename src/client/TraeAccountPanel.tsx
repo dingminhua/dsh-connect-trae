@@ -32,6 +32,7 @@ import { IconStylePreference } from './plugin-icon.tsx'
 import { AccountPool } from './AccountPool.tsx'
 import type { TraePoolRowClaim, TraePoolRowDetail } from './AccountPool.tsx'
 import { AccountTransfer } from './AccountTransfer.tsx'
+import { OAuthSignIn } from './OAuthSignIn.tsx'
 import { dotStyle, formatDateTime, formatNumber, refreshTokenWarning } from './display.ts'
 import { expiryHeadlineKey, expiryNotice, expiryToneClass } from './expiry-ladder.ts'
 import type { TraeSettingsKey } from './locales.ts'
@@ -605,6 +606,18 @@ export function TraeAccountPanel({
             onChanged={onTransferChanged}
           />
         </section>}
+      {/*
+        浏览器登录（新增账号）。
+
+        这段必须放在 `dsm-trae-accounts` 那个 section **外面**：上面那块的整体
+        条件是 `pool !== undefined ? null : …`，也就是一旦这个区域带账号池（已
+        登录的 CN 面板就是这样），整块 section 都不渲染。把它写在 section 内部
+        会让按钮在“最该出现”的时候恰好消失。
+
+        放在两个分支之外（`signed-in` 与否都渲染），是因为一台从未登录过的机器
+        最需要它：那正是本机没有 Trae 登录态、只能靠浏览器授权的场景。
+      */}
+      <OAuthSignIn t={t} panel={panel} onChanged={onTransferChanged} />
 
       {signedIn && creditsUnavailable === 'enterprise'
         ? <p className="dsm-trae-credits-unavailable" role="note">{t('row.enterpriseCreditsNotice')}</p>

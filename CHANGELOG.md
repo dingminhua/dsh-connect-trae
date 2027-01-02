@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+#### 浏览器授权登录：不依赖本机 Trae 桌面端已登录，直接在浏览器里加账号
+
+**背景。** 取账号原本只有两条路：读本机 Trae 桌面客户端的加密凭据，或读 `traecli` 的登录态。两条都要求本机已经有一个登录好的 Trae，换机器、或者桌面端掉登录之后想临时补一个账号就没有入口。现在账号区多一个「用浏览器登录」：Host 起一次性 `127.0.0.1` loopback server，浏览器完成扫码 / 手机号授权，回调带回 `authCode` 后走 `ExchangeToken` + `GetUserInfo` 换凭据，写进插件自己的凭据存储。
+
+**踩过的坑一：`GetUserInfo` 带错头恒定 401。** 最初按网页端拦截器的写法发了 `Authorization: Cloud-IDE-JWT` 与 `X-User-Region`，实测每次都是 HTTP 401，看起来像 token 无效。官方 `getUserInfo` 的 `getHeaders(token)` 只发 `Content-Type: application/json` 与 `x-cloudide-token`；改成这两行之后 200，`identityHeaders` 里的设备标识头反而一个都不能带。
+
+**踩过的坑二：同一份应答有两套形状在同时使用。** 官方 iCube / SaaS 分支读嵌套的 `Result.Data.UserInfo`，marscode 分支把 `Result` 本身当用户信息读（`UserID` / `ScreenName` / `NonPlainTextEmail` / `AIRegion` / `UIDFusionInfo`）。只硬读嵌套那套时，走到平铺分支上会变成「HTTP 200 但账号名与 userId 全空」，凭据存下来没人认得。现在两套都读、嵌套优先，平铺形状由 `tests/oauth.spec.ts` 用例锁住。
+
+**做法。** `src/oauth.ts` 新增 PKCE S256、设备 EC P-256 keypair、授权 URL 拼装、回调解析、`start` / `poll` / `cancel` / `dispose` 状态机与 30 分钟超时；`src/status-paths.ts` / `src/web-status.ts` / `src/index.ts` 加 `POST ?action=start`、`GET ?action=poll` 两个路由与单实例服务；`src/client/OAuthSignIn.tsx` 在用户手势内同步打开占位标签页（否则弹窗被拦）、2 秒轮询、可取消、被拦时给手动打开链接，并且**挂在账号池条件之外**——已登录且带账号池时仍然渲染；中英各 15 条 `row.oauth*` 文案。
+
+**测试。** `tests/oauth.spec.ts` 13 条：PKCE、授权 URL 全字段、回调解析降级、真 loopback 往返、`ExchangeToken` 请求体与 PEM、`GetUserInfo` 请求头断言、平铺应答形状、失败 / 无码 / 跨面板 / 取消 / 未接线区域。`tests/card-styles.spec.tsx` 加一条共存用例：旧挂载点写在账号 section 的 `pool !== undefined ? null : ...` 分支里，带池时整块被吞掉，而当时全量测试仍然是绿的——`oauth.spec.ts` 测的是 Host 侧协议与状态机，样式守卫只查 class 有没有对应规则，两者都看不见「渲染条件把整块吞了」。
+
+### Fixes
+
+#### 浏览器登录区块上方多出一块白色长方形
+
+**症状。** 浅色主题下，「用浏览器登录」按钮上方凭空多出一条白底矩形，比相邻卡片更亮，横向铺满整个面板宽度。
+
+**定位。** `src/client/OAuthSignIn.tsx` 的 `section.dsm-trae-oauth` 挂在账号 section **之外**（见 `src/client/TraeAccountPanel.tsx` 的挂载注释），是 `.dsm-trae-panel` 的直接子节点；相邻的 `.dsm-trae-transfer` 则嵌在 `.dsm-trae-accounts` 卡片里。而 `.dsm-trae-oauth` 只写了一条 `border-top`、没有 `background` —— 那 10px `padding-top` 与 12px `margin-top` 露出的是父级原始表面。浅色主题下父级是纯白、相邻卡片是浅灰，这点亮度差就把露出的面积读成一个「白色长方形」。
+
+**做法。** 不再用分隔线，改成与 `.dsm-trae-accounts` / `.dsm-trae-pool-card` 一致的外壳：`border:1px solid var(--dsw-alias-border-l2)` + `border-radius:14px` + `background:var(--dsw-alias-bg-layer-2)`，`padding` 写全 `12px 14px`。同时给 `.dsm-btn` 补 `background:transparent`：它原本只声明 `border:1px solid transparent`，没命中 `.dsm-btn-primary` / `.dsm-btn-outline` 变体时会落到浏览器默认按钮底色，浅色主题下同样是白块。
+
+**踩到的陷阱。** 这段注释位于 `src/client/styles.ts` 的 CSS 模板字面量内部，第一版在注释里用反引号包了类名，直接把字符串提前闭合，`styles.ts` 变成非法 TS，`tests/card-styles.spec.tsx` 当场报 `PARSE_ERROR`。注释里不留反引号；该文件已有截断守卫。
+
 ## 4.20.9 (2027-01-01)
 
 ### Fixes

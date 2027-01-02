@@ -34,7 +34,7 @@ export const TRAE_CARD_CSS = `
 .dsm-plugin-card-body{border-top:1px solid var(--dsw-alias-border-l2,#36373b);margin:0 16px;padding:0 0 8px}
 .dsm-plugin-card-icon{width:32px;height:32px;flex:none;border-radius:7px}
 .dsm-plugin-card-body .dsm-model-settings{margin:0;padding:12px 0 0;background:transparent;border:0;border-radius:0}
-.dsm-btn{appearance:none;font:inherit;cursor:pointer;border:1px solid transparent;border-radius:8px;padding:5px 14px;font-size:13px;line-height:1.5}
+.dsm-btn{appearance:none;font:inherit;cursor:pointer;border:1px solid transparent;border-radius:8px;padding:5px 14px;font-size:13px;line-height:1.5;background:transparent}
 .dsm-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:1px}
 .dsm-btn:disabled{opacity:.4;cursor:default}
 .dsm-btn-outline{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);background:transparent;font-weight:500}
@@ -472,6 +472,9 @@ export const TRAE_CARD_CSS = `
 .dsm-trae-transfer-flat .dsm-trae-transfer-actions{flex-wrap:nowrap}
 .dsm-trae-transfer-actions{display:flex;flex-wrap:wrap;gap:8px}
 .dsm-trae-transfer-file{display:none}
+/* 一行浅色说明。导入/导出的对话框与浏览器登录都用它，所以它属于卡片级的
+   通用文案样式，而不是某个子块私有的。 */
+.dsm-trae-hint{margin:4px 0 0;color:var(--dsw-alias-label-tertiary,#999);font-size:11px;line-height:16px}
 .dsm-trae-transfer-status{margin:6px 0 0;font-size:11px;line-height:16px}
 .dsm-trae-transfer-ok{color:var(--dsw-alias-state-success-primary,#16a34a)}
 .dsm-trae-transfer-error{color:var(--dsw-alias-state-error-primary,#dc2626)}
@@ -491,6 +494,21 @@ export const TRAE_CARD_CSS = `
   color:var(--dsw-alias-brand-primary,#2563eb);font-size:11px;line-height:16px;
 }
 .dsm-trae-models-hint{margin:4px 0 0;color:var(--dsw-alias-label-tertiary,#999);font-size:11px;line-height:16px}
+/* Browser sign-in. 与相邻区块一样是「卡片」，不是「带分隔线的一段」。
+
+   这条规则必须带 background：OAuthSignIn 挂在账号 section 之外（见
+   TraeAccountPanel 的挂载注释），是 dsm-trae-panel 的直接子节点，不像
+   dsm-trae-transfer 那样嵌在 dsm-trae-accounts 卡片里。只写一条 border-top
+   的话，padding 与 margin 露出的是父级原始表面；浅色主题下父级是纯白、
+   相邻卡片是浅灰，于是登录按钮上方凭空多出一块白色长方形。给它和
+   dsm-trae-accounts / dsm-trae-pool-card 同样的外壳，就不会再露出未上色的面积。
+
+   注意：本行以上都在 CSS 模板字面量内部，注释里绝不能出现反引号 ——
+   那会提前闭合字符串，把余下的样式表当成 TS 表达式（本仓库有专门的截断
+   守卫，见 tests/card-styles.spec.tsx）。 */
+.dsm-trae-oauth{margin-top:12px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.22));border-radius:14px;background:var(--dsw-alias-bg-layer-2,#24262c)}
+.dsm-trae-oauth .dsm-trae-transfer-label{margin:0 0 6px}
+.dsm-trae-oauth .dsm-trae-transfer-actions{flex-wrap:wrap}
 /* Bulk context-budget row (issue #42): under the model list, above the
    capability note. Wraps on narrow cards; keeps the two buttons visually a
    pair and distinct from the save footer below. */

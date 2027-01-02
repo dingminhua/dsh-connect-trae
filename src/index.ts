@@ -73,6 +73,7 @@ import type { TraePoolCredits, TraePoolMember, TraePoolProbe } from './account-p
 import { checkinAllAccounts, probeUpdatesOf, testAllAccounts, type TraePoolRunnerDeps } from './account-pool-run.ts'
 import type { TraePoolCheckinRow, TraePoolTestRow } from './account-pool-run.ts'
 import { dropTraePoolProbe, readTraePoolProbes, writeTraePoolProbes } from './account-pool-store.ts'
+import { TraeOAuthService } from './oauth.ts'
 
 export {
   adaptLegacyPiAiContext,
@@ -2185,9 +2186,28 @@ export function apply(ctx: Context, config: Config): void {
   // Same-origin routes backing the card. Each request names the region whose
   // tab it belongs to; the region-scoped accessors below then read (and the
   // save writes back into) that region's own slot.
+  /**
+   * Browser sign-in: add an account by authorising in the user's own browser,
+   * without the Trae desktop app being signed in first.
+   *
+   * ONE instance for the whole plugin, because a session is addressed by its own
+   * `loginId`: the panel is a property of the session, not of the service. The
+   * sessions live in memory only — a restart drops them, which is exactly what
+   * keeps a half-finished authorisation from leaving a loopback server behind
+   * that nobody polls any more.
+   */
+  const oauthService = new TraeOAuthService({
+    // Each panel resolves its OWN identity: machine/device ids are per-install,
+    // so the CN stack must never sign in carrying an international install's
+    // ids (the exchange would register the wrong device).
+    identity: panel => stacks[panel].identity(),
+    store: panel => stacks[panel].store,
+    log: (message, detail) => ctx.logger.warn(message, detail),
+  })
   ctx.inject(['webServer'], (webCtx) => registerTraeUsageRoute(webCtx, {
     autoCheckinProgress: readAutoCheckin,
     store: panel => stacks[panel].store,
+    oauth: oauthService,
     client: panel => stacks[panel].usageClient,
     displayModels: panel => displayModels(current(), panel),
     enabledModelIds: panel => regionStateOf(current(), panel).enabledModelIds ?? [],
@@ -2685,6 +2705,10 @@ export function apply(ctx: Context, config: Config): void {
     for (const timer of rediscoverTimers.values()) clearTimeout(timer)
     rediscoverTimers.clear()
     rediscoverPending.clear()
+    // Close every loopback server a browser sign-in is still holding. Without
+    // this an unload in the middle of an authorisation would leave a listener
+    // bound to 127.0.0.1 that nothing can ever settle.
+    oauthService.dispose()
     for (const panel of TRAE_PANELS) void stacks[panel].shim.close()
   })
 

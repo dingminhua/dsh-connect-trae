@@ -556,6 +556,65 @@ export function transferActionOf(url: string): TraeTransferAction | undefined {
 /** Query parameter naming the region a card request addresses. */
 export const TRAE_REGION_PARAM = 'region'
 
+/**
+ * Plugin-owned browser sign-in endpoint: one session step per call.
+ *
+ * `?action=start` opens a one-off loopback server and answers the URL to open;
+ * `?action=poll` reports whether the browser has come back. Modelled on the
+ * sibling `dsh-connect-workbuddy` plugin's `WORKBUDDY_OAUTH_PATH` so the two
+ * cards behave the same way for a user who has both installed.
+ *
+ * Two steps rather than one long request: a browser authorisation can take
+ * minutes (SMS code, phone confirmation), and a single request would leave the
+ * card with no progress to show and nothing to cancel.
+ */
+export const TRAE_OAUTH_PATH = '/plugins/dsh-connect-trae/oauth'
+
+/** The sign-in endpoint's steps. */
+export type TraeOAuthAction = 'start' | 'poll'
+
+/** Read the sign-in action off a request URL; unknown/absent means undefined. */
+export function oauthActionOf(url: string): TraeOAuthAction | undefined {
+  const at = url.indexOf('?')
+  if (at === -1) return undefined
+  const value = new URLSearchParams(url.slice(at + 1)).get('action')
+  return value === 'start' || value === 'poll' ? value : undefined
+}
+
+/**
+ * Address one panel's sign-in route with its step, e.g.
+ * `/plugins/dsh-connect-trae/oauth?region=cn&action=start`.
+ *
+ * Kept beside {@link withTraeTransferAction} for the same reason: two query
+ * parameters, so a caller appending `&action=` by hand is one typo away from a
+ * 400.
+ */
+export function withTraeOAuthAction(path: string, panel: TraePanel, action: TraeOAuthAction): string {
+  return `${path}?${TRAE_REGION_PARAM}=${panel}&action=${action}`
+}
+
+/** Query parameter carrying the id a `poll` step is asking about. */
+export const TRAE_OAUTH_LOGIN_PARAM = 'loginId'
+
+/**
+ * Address one panel's `poll` step for one sign-in session, e.g.
+ * `/plugins/dsh-connect-trae/oauth?region=cn&action=poll&loginId=…`.
+ *
+ * The id rides in the query rather than the body because `poll` is a READ: it
+ * reports whether the browser has come back and changes nothing. Keeping it out
+ * of a body also means an abandoned id costs the Host nothing to forget.
+ */
+export function withTraeOAuthPoll(path: string, panel: TraePanel, loginId: string): string {
+  return `${withTraeOAuthAction(path, panel, 'poll')}&${TRAE_OAUTH_LOGIN_PARAM}=${encodeURIComponent(loginId)}`
+}
+
+/** Read the `loginId` off a poll URL; absent or blank means an empty string. */
+export function oauthLoginIdOf(url: string): string {
+  const at = url.indexOf('?')
+  if (at === -1) return ''
+  return (new URLSearchParams(url.slice(at + 1)).get(TRAE_OAUTH_LOGIN_PARAM) ?? '').trim()
+}
+
 /** Every region, in card tab order. */
 export const TRAE_REGIONS: readonly TraeRegion[] = ['cn', 'ai']
 
