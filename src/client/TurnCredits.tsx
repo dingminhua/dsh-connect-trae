@@ -61,11 +61,14 @@ export interface TurnCreditsReading {
 /**
  * The assistant message a chat node carries, if it carries one.
  *
- * TWO SHAPES ARE ACCEPTED ON PURPOSE. The Chat view exposes the finalized reply
- * as an `assistant-step` node holding `data.finalNode`, but the flatter
- * `assistant` node carries the same fields directly on `data` on other lines;
- * reading both costs four lines and keeps one build working on both, which is
- * the same tolerance the sibling `dsh-connect-workbuddy` readout applies.
+ * THREE SHAPES ARE ACCEPTED ON PURPOSE. The Chat view exposes each settled step
+ * as an `assistant-step` node holding `data.finalNode`. Flat `assistant` records
+ * (`AssistantMessageNode` in `dsh-client-ui-conversation`) instead carry
+ * `messageId` / `turn` / `usage` / `interrupted` on the node itself and have NO
+ * `data` object; earlier revisions read `data.turn` and dropped every one of
+ * them (`message.turn === undefined`), which made a Turn shared with another
+ * channel draw only the other channel's figure. Wrapped `assistant` nodes with
+ * `data` are also still read, with the node-level field winning when present.
  */
 function assistantOf(value: unknown): {
   messageId?: string
@@ -74,7 +77,15 @@ function assistantOf(value: unknown): {
   interrupted: boolean
 } | undefined {
   if (typeof value !== 'object' || value === null) return undefined
-  const node = value as { kind?: unknown, messageId?: unknown, data?: unknown }
+  const node = value as {
+    kind?: unknown
+    messageId?: unknown
+    turn?: unknown
+    usage?: unknown
+    status?: unknown
+    interrupted?: unknown
+    data?: unknown
+  }
   const data = (typeof node.data === 'object' && node.data !== null ? node.data : {}) as Record<string, unknown>
   const messageIdOf = (...candidates: unknown[]): string | undefined => {
     for (const candidate of candidates) if (typeof candidate === 'string' && candidate !== '') return candidate
@@ -84,14 +95,15 @@ function assistantOf(value: unknown): {
     typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : undefined
 
   if (node.kind === 'assistant') {
-    if (data['status'] === 'running') return undefined
+    if (data['status'] === 'running' || node.status === 'running') return undefined
     return {
       ...messageIdOf(node.messageId, data['messageId']) === undefined
         ? {}
         : { messageId: messageIdOf(node.messageId, data['messageId']) as string },
-      ...turnOf(data['turn']) === undefined ? {} : { turn: turnOf(data['turn']) as number },
-      usage: data['usage'],
-      interrupted: data['status'] === 'interrupted',
+      ...turnOf(node.turn ?? data['turn']) === undefined ? {} : { turn: turnOf(node.turn ?? data['turn']) as number },
+      usage: node.usage ?? data['usage'],
+      interrupted: node.status === 'interrupted' || data['status'] === 'interrupted'
+        || node.interrupted === true || data['interrupted'] === true,
     }
   }
   if (node.kind !== 'assistant-step') return undefined
@@ -106,7 +118,7 @@ function assistantOf(value: unknown): {
     ...messageIdOf(final['messageId'], data['messageId']) === undefined
       ? {}
       : { messageId: messageIdOf(final['messageId'], data['messageId']) as string },
-    ...turnOf(data['turn']) === undefined ? {} : { turn: turnOf(data['turn']) as number },
+    ...turnOf(data['turn'] ?? final['turn']) === undefined ? {} : { turn: turnOf(data['turn'] ?? final['turn']) as number },
     usage: final['usage'] ?? data['usage'],
     interrupted: data['status'] === 'interrupted' || final['interrupted'] === true,
   }
@@ -177,6 +189,9 @@ export function turnCreditsForMessage(
       if (message.messageId !== undefined && !index.has(message.messageId)) {
         index.set(message.messageId, accumulator as TurnCreditsReading)
       }
+      // An interrupted request may never deliver its `traeCredits` frame at all;
+      // that hole is still an incomplete sum even when `reported` is absent.
+      if (message.interrupted) accumulator.incomplete = true
       const reported = (message.usage as { traeCredits?: unknown } | null | undefined)?.['traeCredits']
       if (reported === undefined) {
         // No key at all means the upstream reported no charge for this request;
@@ -192,7 +207,6 @@ export function turnCreditsForMessage(
       } else {
         accumulator.incomplete = true
       }
-      if (message.interrupted) accumulator.incomplete = true
     }
     creditIndexes.set(cacheKey, index)
   }

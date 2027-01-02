@@ -1307,7 +1307,7 @@ export const COMPOSER_POINTS_CSS = `
    is drawn by the row, not here, because neighbouring entries decide whether one
    is needed. */
 .dsm-trae-turn-footer-credits{
-  font-size:11px;line-height:16px;white-space:nowrap;
+  font-size:12px;line-height:18px;white-space:nowrap;flex:none;font-variant-numeric:tabular-nums;
   color:var(--dsw-alias-label-secondary,GrayText);
 }
 `

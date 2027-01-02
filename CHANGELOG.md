@@ -21,6 +21,21 @@
 
 **测试。** `tests/card-turn-credits.spec.tsx` 16 条：同轮累加、跨轮隔离、`assistant-step` 形态、运行中不渲染、中断转「已报」、非数字算洞、报 0 专用文案、无积分键不渲染、未知消息不渲染、老宿主无 `useChat` 返回 null、小于 0.001 显示 `<0.001`、三种快照形状、累加器共享。
 
+#### 同一轮混用多个渠道时各自分别渲染本渠道积分
+
+**根因（宿主 `0.4.0-rc.2` 实机与会话落盘取证）。** `conversation.chat.assistant-actions` 是 `list` 槽位，宿主在每轮 `turn/end` 投影出 `turn-tail` 后调用一次 `renderSlot('conversation.chat.assistant-actions', { messageId: closing.finalNode.messageId })`，各注册项经 `display: contents` 锚点并排平铺在 `MessageIconActions` 的 flex 行里。两边各自只读自己 adapter 写入的 `usage` 键（本插件 `traeCredits`、兄弟插件 `workbuddyCredits`）时，各自渲染互不争格。实测「同轮用了两个渠道却只显示一个渠道积分」来自两处：
+
+1. **扁平 `assistant` 节点字段位置读错（前端组件 bug）。** 宿主扁平 `AssistantMessageNode`（`dsh-client-ui-conversation` `src/client/contract/records.ts`）把 `messageId` / `turn` / `usage` / `interrupted` 放在节点根上、没有 `data` 字段，而本插件 `assistantOf` 对 `kind === 'assistant'` 只读 `data['turn']` 与 `data['usage']`，导致 `turn` 为 `undefined`、所有扁平节点被整批跳过——即便 `traeCredits` 明明在节点上，Trae 积分也完全不渲染，只剩兄弟插件的读数。
+2. **该轮部分 Trae step 的 `usage.traeCredits` 缺失（运行现场）。** 本机 CN 主链路优先走 `agent-v5`（`src/solo.ts`），其上游 `token_usage` 不带积分，需要 `get_session_usage` 按 `history.session_id` 结算。已提交的 `27b31fe` 修复了 `session_id` 来源，但实机会话日志里混用轮次的 `agent-v5` 步骤仍无 `traeCredits` 时，汇总只能是「未知」而不显示。排查同时确认：只要步骤带上 `traeCredits`，本组件与该座位上的其它渠道读数即可同时各自渲染。
+
+**修法。**
+- `assistantOf` 统一按「节点根字段优先、`data` 回退」读取扁平 `assistant` 与包裹形态，并检查根上 `status` / `interrupted`；`assistant-step` 的 `turn` 增加 `final.turn` 回退。
+- 中断步骤在 `reported === undefined` 提前 `continue` 之前就标记 `incomplete`：请求中断导致积分帧未到时，`amount` 仍如实显示「本轮已报」而不是伪装成完整总量；仅有其它渠道积分键的步骤依旧不写入 `amount`。
+- 页脚样式对齐到与兄弟插件一致的 `12px / 18px`、`tabular-nums` 并加 `flex:none`，两个渠道读数在同一 flex 行里并排时字号、数字宽度一致且互不挤压。
+- 不读其它插件的注册或组件，仍只在原槽位保留单条注册（`id: dsh-connect-trae-turn-credits`、`order: 36`）。
+
+**测试。** 新增 `tests/multi-channel-turn-credits.spec.tsx`（修复前 3 条失败、修复后全过）：扁平 `AssistantMessageNode` 根字段读取、`assistant-step` 跨渠道累加且只算 `traeCredits`、closing `messageId` 属于另一渠道时同样渲染、跨轮切 provider 各自只显示本轮、包裹节点与 `final.turn` 回退、无积分键的中断步骤转「本轮已报」。
+
 #### 浏览器授权登录：不依赖本机 Trae 桌面端已登录，直接在浏览器里加账号
 
 **背景。** 取账号原本只有两条路：读本机 Trae 桌面客户端的加密凭据，或读 `traecli` 的登录态。两条都要求本机已经有一个登录好的 Trae，换机器、或者桌面端掉登录之后想临时补一个账号就没有入口。现在账号区多一个「用浏览器登录」：Host 起一次性 `127.0.0.1` loopback server，浏览器完成扫码 / 手机号授权，回调带回 `authCode` 后走 `ExchangeToken` + `GetUserInfo` 换凭据，写进插件自己的凭据存储。
