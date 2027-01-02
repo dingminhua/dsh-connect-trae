@@ -26,10 +26,11 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:
 import type { TraeCredential } from './auth.ts'
 import type { TraeIdentity } from './identity.ts'
 import { identityHeaders } from './identity.ts'
-import { traeEndpoint } from './protocol.ts'
+import { buildTraeCnHeaders, traeEndpoint } from './protocol.ts'
 import { REGION_GATEWAYS } from './region.ts'
 import { regionOfCredential } from './region.ts'
 import type { TraeChatResult, TraeUpstreamErrorKind } from './upstream.ts'
+import { SESSION_USAGE_CREDITS_PATH, settleSessionCredits } from './session-credits.ts'
 import { TRAE_AGENT_V5_TEMPLATE } from './agent-v5-template.ts'
 import { normalizeTraeToolSchema } from './raw-chat.ts'
 import { describeFetchError } from './fetch-error.ts'
@@ -829,6 +830,7 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
         const historyIds: string[] = []
         let historyConversationId = ''
         let historyAgentRunId = ''
+        let billingSessionId = ''
         let aggUsage: Record<string, unknown> | undefined
         const addUsage = (u: Record<string, unknown>): void => {
           const source = asRecord(u['usage']) ?? u
@@ -899,6 +901,12 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
               if (hid !== undefined && !historyIds.includes(String(hid))) historyIds.push(String(hid))
               if (history?.['conversation_id'] !== undefined) historyConversationId = String(history['conversation_id'])
               if (history?.['agent_run_id'] !== undefined) historyAgentRunId = String(history['agent_run_id'])
+              // The commercial session-usage record is keyed by this id
+              // (`history.session_id`), which live agent-v5 `metadata` does not
+              // carry. Official client: `get_session_usage({ session_id })`.
+              if (typeof history?.['session_id'] === 'string' && history['session_id'] !== '') {
+                billingSessionId = history['session_id']
+              }
             } else if (ev === 'reasoning_delta') {
               const delta = String(d['delta'] ?? '')
               if (delta !== '') emit('output', { reasoning_content: delta })
@@ -918,7 +926,13 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             } else if (ev === 'metadata' || ev === 'timing_cost') {
               // The SOLO bridge uses metadata.session_id for authoritative
               // cache-usage backfill; timing_cost is diagnostic only.
-              emit(ev, d)
+              // Forward `history.session_id` on `metadata` when the upstream's
+              // own metadata omits it, so downstream consumers see it too.
+              if (ev === 'metadata' && (typeof d['session_id'] !== 'string' || d['session_id'] === '') && billingSessionId !== '') {
+                emit('metadata', { ...d, session_id: billingSessionId })
+              } else {
+                emit(ev, d)
+              }
             } else if (ev === 'request_completion') {
               const status = String(d['status'] ?? 'completed')
               finishReason = String(d['finish_reason'] ?? d['stop_reason'] ?? (status === 'completed' ? 'stop' : ''))
@@ -972,6 +986,7 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
                 historyIds.length = 0
                 historyConversationId = ''
                 historyAgentRunId = ''
+                billingSessionId = ''
                 aggUsage = undefined
                 round = -1 // restart outer loop without consuming a discovery round
                 continue
@@ -1130,6 +1145,36 @@ function translateV5Response(initial: Response, context: V5StreamContext): Respo
             resp = nextRes
             continue
           }
+
+          /**
+           * Upstream `token_usage` reports no credit counter on agent-v5, so
+           * settle the exact charge from `get_session_usage` before `token_usage`
+           * is forwarded. The SOLO bridge and shim forward `usage.credits` to
+           * the credit tap unchanged; if billing is slow, mismatched or
+           * unreachable the stream finishes normally without a figure.
+           */
+          const settleCreditsOnUsage = async (): Promise<void> => {
+            const currentUsage = aggUsage
+            if (currentUsage === undefined) return
+            if (currentUsage['credits'] !== undefined || currentUsage['credit'] !== undefined || currentUsage['original_credits'] !== undefined) return
+            if (closed || context.signal?.aborted === true) return
+            if (billingSessionId === '') return
+            const sid = billingSessionId
+            const charge = await settleSessionCredits({
+              fetchImpl: context.fetchImpl,
+              url: traeEndpoint(REGION_GATEWAYS.cn.chat, SESSION_USAGE_CREDITS_PATH),
+              headers: {
+                ...buildTraeCnHeaders(context.credential, context.identity, { route: 'solo' }),
+                Accept: 'application/json',
+              },
+              sessionId: sid,
+              inputTokens: Number(currentUsage['prompt_tokens'] ?? 0) || 0,
+              outputTokens: Number(currentUsage['completion_tokens'] ?? 0) || 0,
+              signal: context.signal,
+            })
+            if (charge !== undefined) aggUsage = { ...currentUsage, credits: charge }
+          }
+          await settleCreditsOnUsage()
 
           if (real.length > 0 && !HARD_FINISH_REASONS.has(finishReason)) {
             emit('output', { tool_calls: real })

@@ -35,6 +35,19 @@
 
 ### Fixes
 
+#### 修复「本轮消耗的 Trae 积分」一直不显示（上游根本不报积分字段）
+
+**症状。** 每条 Trae 回复下方都不出现积分读数；本机会话记录里 21 条真实 Trae 助手消息的 `usage` 全部只有 `inputTokens / outputTokens / totalTokens`（而同机 WorkBuddy 正常落 `workbuddyCredits`）。
+
+**根因。** 用真实 CN 账号抓包 agent-v5（`/api/agent/v5/generate`）发现：上游 `token_usage` 只发 token 与缓存计数，**从不携带 `credits / credit / original_credits`**，整条流里也没有 `fee_usage` 事件（`fee_usage` 只用于用量上限告警）。因此原先「从 `token_usage` 拷贝积分键」的分支永远触发不了，shim 的 `sseCreditTap` 自然抓不到数。官方客户端也不从 `token_usage` 读积分（它的 `transformTokenUsage` 只映射 token 计数），而是在回合结束后调 `POST /api/v1/commercial/get_session_usage`、以 `history.history.session_id` 为 `session_id` 查 `user_usage_group_by_session`（官方 `getCnSessionUsage`）。
+
+**做法（不动 shim / adapter / 卡片链路）。**
+1. `src/agent-v5.ts` 从 `history` 事件记下 `history.session_id`（真实 agent-v5 的 `metadata` 帧不带 `session_id`），并附到转发出的 `metadata` 帧上供下游读取；只在拿到该 id 且 `token_usage` 未报积分时，在发出最终 `token_usage` / `done` 前调用结算。
+2. 新增 `src/session-credits.ts`：只读查询 `get_session_usage`，最多 4 次尝试、总预算 2.5 秒，4xx 立即放弃、网络/超时/5xx/未结算错误按 500ms 间隔重试，异常一律静默回退。只接受 `session_id` 与 `extra_info.input_token / output_token` 同时与本轮 SSE 计数完全相等的记录，杜绝把别的请求或上一轮的账算到本轮。
+3. 精度取舍：账单里的 `credits_float` 是四舍五入到两位小数的展示值（实测 `0.03880` 显示成 `0.04`、`0.00640` 显示成 `0.01`），而 `usage_group_details[].credits_by_source` 是精确值，与积分包 `consumedCredits` 实扣差值分毫不差。因此优先汇总 `credits_by_source`（保留到小数点后 6 位去掉浮点噪声），缺失时才回退 `credits_float`。积分作为 `credits` 写进 `token_usage`，经既有 `normalizeUsageCache` → shim `sseCreditTap` → `captureTraeCredits` 落到 `usage.traeCredits`，不受用户「缓存用量回填」开关影响。
+
+**实测。** 同一 CN 账号最小真实请求经完整链路（`TraeSoloUpstreamClient → TraeSoloBridge → createTraeShim → createTraeAdapter`）跑通：内核 usage chunk 为 `{ inputTokens: 3039, outputTokens: 2, totalTokens: 3041, traeCredits: 0.0064 }`，与积分包真实扣减差值 `0.00640` 完全一致，全程约 1.7 秒无额外可感延迟。回归测试见 `tests/turn-credits-settlement.spec.ts` 与 `tests/turn-credits-loopback.spec.ts`。
+
 #### 浏览器登录区块上方多出一块白色长方形
 
 **症状。** 浅色主题下，「用浏览器登录」按钮上方凭空多出一条白底矩形，比相邻卡片更亮，横向铺满整个面板宽度。
